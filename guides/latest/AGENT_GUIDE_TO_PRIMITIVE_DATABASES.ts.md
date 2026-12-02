@@ -1138,6 +1138,18 @@ A collection is a set of databases shared together: its members reach every data
   });
 ```
 
+`collections.listDb3` lists the databases in a collection, each with the caller's `permission`, `addedAt` and `addedBy`; databases the caller can't open are left out. A page can be short while `hasMore` is true, so follow `nextCursor` until it is false. A caller who can't see the collection gets 404.
+
+```typescript
+  const databases: CollectionDb3Info[] = [];
+  let page = await client.collections.listDb3(collectionId);
+  for (;;) {
+    databases.push(...page.items); // each with your `permission`, `addedAt` and `addedBy`
+    if (!page.hasMore) break;
+    page = await client.collections.listDb3(collectionId, { cursor: page.nextCursor });
+  }
+```
+
 ```typescript
   const { items: members } = await client.collections.listMembers(collectionId);
 

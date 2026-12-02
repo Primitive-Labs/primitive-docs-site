@@ -270,7 +270,7 @@ primitive functions authorize --cases --all          # run every case file in th
 | Function `authorize` | Who can invoke it, decided in code | Required — push refuses a new or changed version with none |
 | Blob bucket preset | Reads, uploads, listing, deletion, sharing | One of four presets is required |
 
-Resource rules add context such as `record.blobCreatedBy`. See the feature guide for its variables.
+Resource rules add context of their own, such as a metadata rule's `md.self`. See the feature guide for its variables.
 
 Groups and collections have no rule set: every group and collection has the same fixed, platform-enforced roles — see [Users and Groups](AGENT_GUIDE_TO_PRIMITIVE_USERS_AND_GROUPS.md#group-roles); collections: owner, manager, editor, contributor, viewer. A rule the roles don't express goes in a server function's `authorize` (`requireMember`, `requireCollectionRole`, above).
 

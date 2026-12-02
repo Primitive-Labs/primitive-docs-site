@@ -11,8 +11,14 @@ User-visible changes in each production release of the Primitive platform, newes
 - In JavaScript, `withTransaction` takes `isolated: true` so several calls can run in parallel on one client, each landing as an entry of its own: the callback receives a transaction, and `save`, `delete`, `increment` and a nested call join it by naming it with `transaction`.
 - A db3 query, and each `query` read of a `batchRead` or `batch`, takes `projection` to answer only the fields you name or every field but those, in the JavaScript client, `ctx.db3` and `primitive db3 records query --projection`, with rows typed to match, and in the Swift client's batch reads.
 - An include's `projection` leaves out a listed field the related record doesn't hold, where it used to answer `null`.
+- A bucket's files have the same blob object as a database's: `client.blobBuckets.blobs(bucket)` in JavaScript and `blobBuckets.blobs(_:)` in Swift upload, read, prefetch, list and delete, keep uploads queued on the device until the network is back, and serve reads from the device's copy first; in SwiftUI, `BlobImage` shows a bucket's images, and cache rules set how long db3 and bucket copies stay on the device.
+- A db3 blob upload answered `409` (other bytes already stored under its id) fails at once instead of being retried, and a read or prefetch whose signed-in user changes partway keeps no copy for either user, in the JavaScript and Swift clients.
 - **Fixed:** In JavaScript, `withTransaction` calls that overlap on one client no longer drop saves: they share one entry, written when the call that started first ends.
 - **Fixed:** A db3's stats answer `lastModifiedAt` as the time its records were last written, where it used to be the database's metadata time, which they now answer as `metadataModifiedAt`; `primitive db3 stats` shows both.
+
+### Sign-in and sessions
+
+- **Breaking:** A Google sign-in's callback (`handleOAuthCallback`, `handleSignInCallback` or `exchangeOAuthCode`) accepts its `state` only in the browser tab that started the sign-in, once and within an hour, and rejects anything else with `AuthError` before sending a request. An app that uses the refresh proxy must also take the starter template's new `worker.js`, whose proxy answers only same-origin requests from the app's own pages.
 
 ### Agents
 
@@ -21,6 +27,7 @@ User-visible changes in each production release of the Primitive platform, newes
 ### Server functions
 
 - **Breaking:** A typed `ctx.db3` filter, a value annotated `Db3.<Model>Filter` or a model handle's filter under `Db3FilterTyping`, takes the operators and values the JavaScript and Swift clients take for each field kind. This changes the beta typed-filter surface of the 2026-11-23 release: `$all` and `$size` apply to `stringset` fields only; a `stringset` field takes no value, so match its members with `$contains` or `$all` (`null` still matches an absent set); a `vector` field takes `$exists` only; and a `date` field takes a date string, not a `Date`, so write `.toISOString()`. `config push` refuses an annotated filter that uses anything else, and warns on one through the handle unless the app opted in. A filter typed `Record<string, unknown>` is not checked. `Db3CommonOperators`, `Db3RangeOperators` and `Db3MemberOperators` are deprecated: read a kind's operators from `Db3FieldOperators<K>`.
+- **Fixed:** A task run whose Durable Object storage is reset during a step runs that step again and carries on, where every later step, including a failure step in the handler's `catch`, used to fail.
 
 ### Models and queries
 

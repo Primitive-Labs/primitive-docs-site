@@ -718,6 +718,10 @@ A collection is a set of databases shared together: its members reach every data
 
 {{ example: collections/manage }}
 
+`collections.listDb3` lists the databases in a collection, each with the caller's `permission`, `addedAt` and `addedBy`; databases the caller can't open are left out. A page can be short while `hasMore` is true, so follow `nextCursor` until it is false. A caller who can't see the collection gets 404.
+
+{{ example: collections/list-db3 }}
+
 {{ example: collections/access }}
 
 | Role | Can |

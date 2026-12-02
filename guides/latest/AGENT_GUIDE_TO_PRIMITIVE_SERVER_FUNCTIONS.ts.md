@@ -846,7 +846,7 @@ may have completed some work. Report repeated platform failures.
 | `FUNCTION_STALLED` | The run showed no progress for 30 minutes past its open step's own `timeout` and retry delay, so the platform ended it. The message names the step. | Give the step's awaits a timeout of their own, or split the step. A step that needs longer sets its own `timeout` in `step.do`. Start a new run with a new `runKey` if the work still needs doing. |
 | `ENGINE_ISOLATE_EVICTED` | The execution environment was reset. | Retry with a new run key and idempotent steps. |
 | `ENGINE_CODE_UPDATED` | A platform update interrupted execution and retries were exhausted. | Retry with a new run key and idempotent steps. |
-| `ENGINE_STORAGE_ERROR` | Task storage failed. After it, later `step.do` calls in the same run may reject at once with the same message, without running their bodies. A step whose body never ran wrote nothing and is safe to retry; when it is the task runtime's own storage that failed, the platform keeps the run open for the runtime to resume. | If the run ends `failed`, retry with a new run key and idempotent steps. |
+| `ENGINE_STORAGE_ERROR` | Storage failed under the run. When a database your step called failed, that step fails and retries under its own `retries`. When the task runtime's own storage failed, the run stays `running` and resumes, as in [What resets a running task](#what-resets-a-running-task): a step whose body never ran wrote nothing and is safe to retry; a body that ran may have written before the reset. | Keep step bodies idempotent. If the run ends `failed`, retry with a new run key. |
 | `ENGINE_INTERNAL_ERROR` | The task runtime reported an internal error. | Retry with a new run key and idempotent steps. |
 | `ENGINE_SLICE_DEADLINE` | A platform call was refused because the slice's token deadline had passed. | The slice outlived its token. Look for a step that runs longer than the slice ceiling and split it. |
 | `ENGINE_INSTANCE_LOST` | The engine no longer reports the instance, and nothing recorded how the run ended. | `primitive functions logs <function-id> --run <run-id>` shows what the platform did record. Start a new run with a new `runKey` if the work still needs doing. |
@@ -897,9 +897,17 @@ The one-shot calls stay available as `ctx.api.locks.tryAcquire` / `renew` / `rel
 A running task keeps the function version it started with. Pushing or
 activating another version does not change that run.
 
-The platform can interrupt a task during maintenance or a runtime reset.
-It resumes the handler from the beginning, reusing completed step results.
-The interrupted step may run again and consume another retry attempt.
+The platform can interrupt a task during maintenance, a runtime reset or a
+failure of the task runtime's storage. It resumes the handler from the
+beginning, reusing completed step results. The interrupted step runs again as
+its next attempt, charged to its `retries`; with no attempt left it rejects on
+the resumed run, and your `catch` runs as it does for any failed step.
+
+Until the run resumes, the interrupted step rejects with the reset's message
+(`ENGINE_STORAGE_ERROR` for a storage failure), and every later `step.do`
+rejects at once without running its body. So a failure step in a `catch`
+writes nothing on that pass; it runs, and can write, when the resumed run
+reaches it.
 
 Make step bodies idempotent, and return values from steps instead of assigning
 them to outer variables. Cleanup in a `catch` must also be safe to repeat:
@@ -1326,6 +1334,7 @@ The handle's contract:
 | `id` | `$eq`, `$ne`, `$in`, `$nin`, `$exists`, `$gt`, `$gte`, `$lt`, `$lte` |
 | `stringset` | `$exists`, `$startsWith`, `$endsWith`, `$containsText`, `$contains`, `$all`, `$size` |
 | `vector` | `$exists` |
+| `geo` | `$exists` |
 
 Every operation's options and server-function examples are in the [Databases guide](AGENT_GUIDE_TO_PRIMITIVE_DATABASES.md#records). Creating a database, transferring it, and switching its sync or app access go through `ctx.api.db3` with the `db3:*` capabilities — see [Access](AGENT_GUIDE_TO_PRIMITIVE_DATABASES.md#access).
 

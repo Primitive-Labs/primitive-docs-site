@@ -1118,6 +1118,20 @@ A collection is a set of databases shared together: its members reach every data
   )
 ```
 
+`collections.listDb3` lists the databases in a collection, each with the caller's `permission`, `addedAt` and `addedBy`; databases the caller can't open are left out. A page can be short while `hasMore` is true, so follow `nextCursor` until it is false. A caller who can't see the collection gets 404.
+
+```swift
+  var databases: [CollectionDb3Info] = []
+  var page = try await client.collections.listDb3(collectionId: collectionId)
+  while true {
+    databases += page.items // each with your `permission`, `addedAt` and `addedBy`
+    if !page.hasMore { break }
+    page = try await client.collections.listDb3(
+      collectionId: collectionId, options: PaginationOptions(cursor: page.nextCursor)
+    )
+  }
+```
+
 ```swift
   let members = try await client.collections.listMembers(collectionId: collectionId)
 

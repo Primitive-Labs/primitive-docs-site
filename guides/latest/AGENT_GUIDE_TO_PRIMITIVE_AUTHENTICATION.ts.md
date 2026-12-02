@@ -313,6 +313,13 @@ When the callback page can construct a client (you already have the JWT or are h
 
 If your app uses a refresh proxy, also pass `refreshProxyBaseUrl` (e.g. `` `${window.location.origin}/proxy` ``) and `refreshProxyCookieMaxAgeSeconds` to `exchangeOAuthCode`.
 
+**Watch out when handling the callback:**
+
+- The `state` is bound to the browser tab that called `startOAuthFlow`. `handleOAuthCallback`, `handleSignInCallback` and `exchangeOAuthCode` accept it only from that tab, on the same origin, once, and within an hour. Anything else rejects with `AuthError` `INVALID_TOKEN` (`TOKEN_EXPIRED` after an hour) and sends no request. Serve the callback route from the app's own origin and let Google's redirect return to the starting tab.
+- Run the exchange once per callback. A handler that runs twice (a React StrictMode effect, a re-mounted component) gets `INVALID_TOKEN` on the second run; guard it.
+- Pass the `state` exactly as it arrived. A rebuilt or edited state is refused.
+- The exchange needs `sessionStorage`; with it blocked, Google sign-in fails with `INVALID_TOKEN`.
+
 **Don't:**
 
 ```typescript
@@ -609,6 +616,8 @@ const client = await initializeClient({
 ```
 
 `baseUrl` must be a same-origin worker that forwards `/auth/*` and `/oauth/callback` to `/app/:appId/api/auth/*`. When configured, `magicLinkVerify`, `otpVerify`, `handleOAuthCallback`, `logout`, and the OAuth-code static helper all route through the proxy.
+
+The proxy sets the session cookie, so it must answer only the app's own pages. The template's `worker.js` forwards a request only when `Sec-Fetch-Site` is `same-origin` and it is not a navigation (`Sec-Fetch-Mode` not `navigate`, `Sec-Fetch-Dest` not `document`). Without Fetch Metadata it refuses a foreign `Origin`, and forwards a `GET` to `oauth/callback` only with the header `X-Js-Bao-OAuth-Exchange: 1`, which the client sends. Anything else gets `403` and is not forwarded. A hand-written proxy must apply the same rule; keep a copied `worker.js` in step with the template's.
 
 ---
 
