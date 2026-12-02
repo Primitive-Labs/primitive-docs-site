@@ -4,7 +4,12 @@ Guidelines for AI agents implementing bucket storage in Primitive apps. **Blob b
 
 ## Bucket operations
 
-The API is **flat** (`client.blobBuckets.upload(bucketIdOrKey, …)`), not a `.bucket(key)` builder, and accepts `tags: string[]` — there is no arbitrary `metadata` field on upload.
+{{#lang ts}}
+A bucket's blobs are `client.blobBuckets.blobs(bucketIdOrKey)`: one object with `upload`, `read`, `prefetch`, `list`, `get`, `delete`, `deleteBatch`, `downloadUrl`, `uploads` and the pause/resume controls, the set a database's `client.db3.blobs(db3Id)` has. Uploads queue on the device and survive a restart, and reads are served from the device's copy first (see **Offline queue and device copies**). Bucket administration and signed URLs stay on `client.blobBuckets`. Upload accepts `tags: string[]` — there is no arbitrary `metadata` field.
+{{/lang}}
+{{#lang swift}}
+Blob calls go through the bucket object, `client.blobBuckets.blobs(bucketIdOrKey)`, which has the methods of a database's `client.db3.blobs(db3Id)`: `upload` (queued while offline), `list`, `get`, `read` (local copy first), `prefetch`, `delete`, `deleteBatch` and the upload queue. Bucket administration and signed URLs stay on `client.blobBuckets`. An upload takes `tags` — there is no arbitrary `metadata` field.
+{{/lang}}
 
 ### Upload
 
@@ -12,9 +17,22 @@ The API is **flat** (`client.blobBuckets.upload(bucketIdOrKey, …)`), not a `.b
 
 A blob's id is a ULID: the client mints one, or pass `blobId` to choose it. The same bytes uploaded under an id again store nothing and answer `bytesTransferred: 0`, so a retry under the same id is safe; other bytes under the id are refused with `409`, and an id that is not a ULID with `400`.
 
+{{#lang swift}}
+An upload made offline, or one that cannot reach the server, is stored and queued and answers `bytesTransferred == 0`; the queue is kept in the client's storage and sent after reconnecting, by this launch or the next. A refusal (`400`, `403`, `404`, `409`, `413`) throws and queues nothing.
+
+A `blobId` you name is checked on the device first: one that is not a ULID throws `JsBaoError` `.invalidArgument` with nothing sent. The upload then waits until this user's queued uploads from an earlier launch are restored; if they cannot be read, it throws `.unavailable` and stores nothing. While an upload of the id is queued or in flight here, the same bytes for the same bucket by the same user answer the queued result again; another bucket, other bytes or another user throw `.invalidArgument` and leave the queued upload as it is.
+{{/lang}}
+
 ### Read (signed URL / download)
 
 {{ example: blobs/bucket-read }}
+
+{{#lang ts}}
+`read(blobId, { as })` returns the device's copy when there is one, else downloads the bytes and keeps them; offline with no copy it rejects without a request.
+{{/lang}}
+{{#lang swift}}
+`read` serves the copy on the device first; with none, while offline, it throws `JsBaoError` `.offline`. See [Local copies](#local-copies).
+{{/lang}}
 
 A download, direct or signed, is `inline` only for `image/*` other than SVG, `audio/*` and `video/*`; every other type is an `attachment`, and every answer carries `nosniff`. Over HTTP the bytes are `GET …/blobs/{blobId}/download` (`304` on `If-None-Match`, `206` on `Range`, and a `HEAD` form) and the metadata is `GET …/blobs/{blobId}`.
 
@@ -22,12 +40,32 @@ A download, direct or signed, is `inline` only for `image/*` other than SVG, `au
 
 {{ example: blobs/bucket-manage }}
 
-`delete(id)` removes one blob. `delete(ids)` removes up to 500 blobs and returns `{ deleted, blobIds, bucketId }`; an empty array does nothing. The batch checks every ID before deleting anything.
+{{#lang ts}}
+`delete(id)` removes one blob. `deleteBatch(ids)` removes up to 500 blobs and returns `{ deleted, blobIds, bucketId }`; an empty array does nothing. The batch checks every ID before deleting anything. Once the server accepts, the device drops its copy of each id and any upload of it queued for this bucket; a refused delete changes nothing on the device.
+{{/lang}}
+{{#lang swift}}
+`delete(blobId:)` removes one blob. `deleteBatch(blobIds:)` removes up to 500 blobs and returns `BatchBlobDeleteResult` (`deleted`, `blobIds`, `bucketId`); an empty array does nothing. The batch checks every ID before deleting anything. Once the server accepts either, an upload of the id queued for this bucket is cancelled and this bucket's local copy goes; a refused delete changes nothing on the device.
+{{/lang}}
 
 **Gotcha when retrying deletion:** missing blobs still undergo access checks with `record.blobCreatedBy == null`. An uploader-only policy can therefore reject a retry. For idempotent cleanup, allow missing blobs as well: `record.blobCreatedBy == null || record.blobCreatedBy == user.userId`.
 
 From the CLI, `primitive blob-buckets head <bucket-id-or-key> <blob-id>` prints one blob's metadata (size, content type, sha256, tags, uploader, `createdAt`) without downloading the bytes — the `getMetadata` call as a command; add `--json` for the raw `BlobInfo`. `primitive blob-buckets delete-blob <bucket-id-or-key> <blob-id...>` deletes one or many — multiple ids go through the batch endpoint as one all-or-nothing call, and `--batch` forces the batch endpoint even for a single id.
 
+{{#lang ts}}
+### Offline queue and device copies
+
+{{ example: blobs/bucket-offline }}
+
+- An upload made offline, or that hits a network error, resolves `bytesTransferred: 0` and stays queued; the queue sends it when the network returns, also after a restart. A refusal (`409` for other bytes under the id, `403`, `404`) rejects, is dropped, and fires `blobs:upload-failed` with `willRetry: false`.
+- `uploads()` and the pause/resume controls cover this bucket's queued uploads only; each `blobs:upload-*` event of a bucket upload carries `bucketId`.
+- Copies and queued uploads are the signed-in user's, filed under the bucket string the object was built with.
+
+**Gotchas**
+
+- `blobs(bucketKey)` and `blobs(bucketId)` keep separate copies and queues on the device. Pick one identifier per bucket and use it everywhere.
+- A chosen `blobId` that is not a ULID rejects on the device with `code: "BLOB_ID_NOT_ULID"`; one already queued here for another target or with other bytes rejects with `code: "BLOB_ID_ALREADY_QUEUED"`. Nothing is stored or sent for either.
+
+{{/lang}}
 ### Bucket admin (create / list / get / delete)
 
 Admin/owner only. Deleting a bucket cascades to every blob inside it.
@@ -132,22 +170,38 @@ Don't reach for `permanent` for short-lived content — pay only for what you ne
 
 ## Client API
 
-The bucket API lives at `client.blobBuckets`. **All methods take `bucketIdOrKey` as a positional argument** — there is no per-bucket context object. The core operations (upload, signed URL, download, list, metadata, delete) are shown in **Bucket operations** above; bucket admin in **Bucket admin**.
+{{#lang ts}}
+Bucket administration and signed URLs live at `client.blobBuckets`, taking `bucketIdOrKey` as their first argument; a bucket's blobs live at `client.blobBuckets.blobs(bucketIdOrKey)`. The core operations (upload, signed URL, read, list, metadata, delete) are shown in **Bucket operations** above; bucket admin in **Bucket admin**.
+{{/lang}}
+{{#lang swift}}
+Bucket administration and signed URLs live at `client.blobBuckets`; a bucket's blobs at `client.blobBuckets.blobs(bucketIdOrKey)`, a new object per call over the client's one queue and local copies. The core operations (upload, signed URL, read, list, metadata, delete) are shown in **Bucket operations** above; bucket admin in **Bucket admin**.
+{{/lang}}
 
 Notes on the surface:
 
-- **Upload** `tags: string[]` is the only extra metadata — there is no arbitrary `metadata` field; `blobId` (a ULID) is optional. Result: `{ blobId, bucketId, filename, contentType, numBytes, sha256, tags, createdBy, createdAt, etag, bytesTransferred }`.{{#lang ts}} Accepts `data: ArrayBuffer | Uint8Array | Blob | string`; a `File` works (it's a `Blob`).{{/lang}}{{#lang swift}} Accepts `data: Data`.{{/lang}}
+{{#lang ts}}
+- **Upload** `tags: string[]` is the only extra metadata — there is no arbitrary `metadata` field; `blobId` (a ULID) is optional. Accepts a `File`, `Blob`, `Uint8Array` or `ArrayBuffer` and resolves `{ blobId, numBytes, contentType, bytesTransferred }`; `get(blobId)` answers the stored metadata.
+{{/lang}}
+{{#lang swift}}
+- **Upload** `tags` is the only extra metadata — there is no arbitrary `metadata` field; `blobId` (a ULID) is optional. Accepts `data: Data`; answers `BlobUploadResult` (`blobId`, `numBytes`, `contentType`, `bytesTransferred`). `get(blobId:)` answers the stored `BucketBlobInfo`.
+{{/lang}}
 - **Signed URL** defaults to 300s, min 30s, max 86400s (clamped server-side). Result: `{ url, token, expiresAt (unix seconds), expiresInSeconds }`. The URL opens only the blob it was minted for: once that blob is deleted or replaced under its id, it is refused with `403`.
-- **Download** returns the blob bytes via an authenticated request.{{#lang ts}} The result is an `ArrayBuffer`.{{/lang}}{{#lang swift}} The result is `Data`.{{/lang}}
+{{#lang ts}}
+- **Read** answers a `Uint8Array` by default, or `as: "text" | "blob" | "arrayBuffer"`, from the device's copy when there is one.
+{{/lang}}
+{{#lang swift}}
+- **Read** answers the blob's bytes as `Data` (`read(blobId:as: String.self)` and `read(blobId:as: T.self)` decode them), from the local copy when there is one. `downloadRequest(blobId:)` is the authenticated `URLRequest`, for an image library.
+{{/lang}}
 - **List** is cursor-paginated; default limit 100, max 1000.
 
 {{#lang ts}}
 ### Gotchas when reading files
 
 ```typescript
-// DON'T: try to use a per-bucket context object — it doesn't exist.
+// DON'T: invent a `.bucket(key)` builder — the bucket's blob object is blobs(key).
 const bucket = client.blobBuckets.bucket("avatars"); // TypeError
-await bucket.upload(...);                            // TypeError
+// Correct:
+const blobs = client.blobBuckets.blobs("avatars");
 
 // DON'T: invent a `signedUrl` method — the actual name is getSignedUrl.
 await client.blobBuckets.signedUrl("avatars", blobId, { expiresInSeconds: 3600 });
@@ -157,12 +211,12 @@ await client.blobBuckets.getSignedUrl("avatars", blobId, 3600);
 // DON'T: attach `metadata: {...}` at upload time. The bucket upload API only
 // accepts `tags: string[]`. There is no arbitrary metadata field, and even
 // `tags` are stored as object metadata — they don't gate access on their own.
-await client.blobBuckets.upload("k", { filename, data, metadata: {} }); // ignored
+await blobs.upload(data, { filename, metadata: {} }); // does not compile
 
 // DON'T: ask for a >24h signed URL — the server clamps to 86400s.
 await client.blobBuckets.getSignedUrl("k", id, 7 * 86400); // becomes 86400
 
-// DON'T: put auth-required URLs in <img src>. Use a signed URL or download() + Blob URL.
+// DON'T: put auth-required URLs in <img src>. Use a signed URL or read(id, { as: "blob" }) + Blob URL.
 imgEl.src = `/app/${appId}/api/blob-buckets/${bucketId}/blobs/${blobId}/download`; // 401
 ```
 {{/lang}}
@@ -173,20 +227,30 @@ The signed-URL call is shown in **Read (signed URL / download)** above. A signed
 
 The signed-URL request endpoint requires `member` permission on the app, so generation itself is restricted to authenticated app users — even for a `public` bucket. The resulting URL is then unauthenticated.
 
+### Displaying images
+
+{{ example: blobs/bucket-image }}
+
 {{#lang ts}}
-To display a bucket image, point an element at the returned `url`:
+Cache the URL and fetch a new one slightly before `expiresAt`. Don't call `getSignedUrl` on every render — each call is a server round-trip.
+{{/lang}}
+{{#lang swift}}
+`BlobImage` is in the `JsBaoClientUI` product and has the `AsyncImage` shapes: `BlobImage(blobs, blobId:)`, the `content:placeholder:` form above, and `BlobImage(blobs, blobId:) { phase in … }` over `BlobImagePhase`. It loads through the bucket object's `read`: the user's auth, the copy already on the device, and `JsBaoError` `.offline` when the client is offline with no copy. The load restarts when the client, the bucket or the blob changes.
+{{/lang}}
 
-```typescript
-const { url, expiresAt } = await client.blobBuckets.getSignedUrl(
-  "avatars",
-  blobId,
-  3600
-);
-imgEl.src = url;
+{{#lang swift}}
+## Local copies
 
-// Cache the URL (and re-fetch a new one slightly before expiresAt). Don't call
-// getSignedUrl on every render — each call is a server round-trip.
-```
+A bucket object keeps a copy of each blob it uploads or reads, in memory, and the upload queue in the client's storage:
+
+{{ example: blobs/bucket-offline }}
+
+- A copy confirmed less than 30 minutes ago is served with no request.
+- An older one is checked by the `read` that finds it, while the client is online: `304` keeps it and restarts the 30 minutes; `403` or `404` removes every local copy of the blob and the read throws; `200` replaces it. Offline, or when the check cannot decide (network error, `401`, `429`, `5xx`), the copy is served as it is.
+- A copy whose upload is still queued is never checked or removed.
+- A copy is served only to the user it was kept under: after a sign-in or a change of user, `read` downloads again.
+- A `read` or `prefetch` belongs to the user signed in when it is called: once another user is signed in, `read` sends nothing and throws `JsBaoError` `.blobReadIdentityChanged`, and `prefetch` stops.
+- A blob over 10 MB is returned and not kept, and `prefetch` skips it. `read(blobId:force: true)` always downloads.
 {{/lang}}
 
 ---

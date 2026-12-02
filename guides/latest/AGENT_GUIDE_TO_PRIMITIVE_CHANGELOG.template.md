@@ -4,6 +4,62 @@ User-visible changes in each production release of the Primitive platform, newes
 
 <!-- changelog:insert — the nightly docs sweep maintains the `## Unreleased` section directly below this line; the production deploy date-stamps it. Keep this comment in place. -->
 
+## Unreleased
+
+### Databases
+
+- In JavaScript, `withTransaction` takes `isolated: true` so several calls can run in parallel on one client, each landing as an entry of its own: the callback receives a transaction, and `save`, `delete`, `increment` and a nested call join it by naming it with `transaction`.
+- A db3 query, and each `query` read of a `batchRead` or `batch`, takes `projection` to answer only the fields you name or every field but those, in the JavaScript client, `ctx.db3` and `primitive db3 records query --projection`, with rows typed to match, and in the Swift client's batch reads.
+- An include's `projection` leaves out a listed field the related record doesn't hold, where it used to answer `null`.
+- **Fixed:** In JavaScript, `withTransaction` calls that overlap on one client no longer drop saves: they share one entry, written when the call that started first ends.
+- **Fixed:** A db3's stats answer `lastModifiedAt` as the time its records were last written, where it used to be the database's metadata time, which they now answer as `metadataModifiedAt`; `primitive db3 stats` shows both.
+
+### Agents
+
+- A server tool's `tool_call` step splits its `durationMs` into `dispatchMs`, `authorizeMs` and `handlerMs`, and a task tool's step carries `dispatchMs` for its start; `ctx.agents.createSession` answers `timing` (`totalMs`, `resolveMs`, `db3Ms`, `bindMs`, `rowsMs`), and the session's record keeps the same figures as `createTotalMs` and the rest, in the JavaScript and Swift clients.
+
+### Server functions
+
+- **Breaking:** A typed `ctx.db3` filter, a value annotated `Db3.<Model>Filter` or a model handle's filter under `Db3FilterTyping`, takes the operators and values the JavaScript and Swift clients take for each field kind. This changes the beta typed-filter surface of the 2026-11-23 release: `$all` and `$size` apply to `stringset` fields only; a `stringset` field takes no value, so match its members with `$contains` or `$all` (`null` still matches an absent set); a `vector` field takes `$exists` only; and a `date` field takes a date string, not a `Date`, so write `.toISOString()`. `config push` refuses an annotated filter that uses anything else, and warns on one through the handle unless the app opted in. A filter typed `Record<string, unknown>` is not checked. `Db3CommonOperators`, `Db3RangeOperators` and `Db3MemberOperators` are deprecated: read a kind's operators from `Db3FieldOperators<K>`.
+
+### Models and queries
+
+- A `vector` field of a model `swift-bao-codegen` generates has a typed token on `fields` that takes `exists` only: `NoteRecord.fields.embedding.exists()`.
+
+### App hosting
+
+- On the `wfp` backend, `primitive hosting deploy` and `activate` return once the origin has kept serving the deployment for a few seconds.
+
+### Configuration and CLI
+
+- `resolveBackend` in the JavaScript client counts a policy read answered with a redirect, a status other than 200 or a body that isn't a JSON object as a failed read, where it used to read as an empty policy.
+- `primitive login`, a step-up, `token`, `auth sessions create` and `init` sign in through the login page by default against every server, production included: the CLI prints a match code, you sign in with Google, an emailed code or link, or a passkey, and approve when the codes match. `PRIMITIVE_LOGIN_V2=0` uses the older sign-in for one command, and a server without the login page still gets the older sign-in by itself.
+
+### API and clients
+
+- A request that reads or writes stored files adds `r2`, `r2Calls` and `r2Max` to its `Server-Timing` header, and a db3 blob download adds `blobR2Ops`, `blobR2Ms` and `blobCacheHit`, so slow file storage can be told apart from the rest of the request.
+
+### Starter templates
+
+- **Fixed:** The Vue and iOS templates' data loaders show a load's rows when changes arrive during it and then reload once more, so a view of a busy model no longer stays empty.
+
+## 2026-11-24
+
+### Databases
+
+- **Breaking:** A db3 tag is 1 to 48 characters, each one of `A-Z`, `a-z`, `0-9`, `_` and `-`: creating a database with any other tag, or adding one, is refused (`INVALID_ARGUMENT` in the clients, `400 INVALID_TAG` from the server); rename a tag that breaks the rule by removing it and adding the new one.
+- **Breaking:** In the Swift client, `downloadUrl` and `prefetch` on a db3 blob context throw, so a call to either needs `try`.
+- **Breaking:** A `client.db3` call rejects an id, name or key that is exactly `.` or `..` with `INVALID_ARGUMENT`, in the JavaScript and Swift clients.
+
+### Analytics
+
+- `ctx.api.analytics.listEvents` and the REST event feed answer the standard list envelope: page with `limit` and `cursor`, and read `items`, `nextCursor` and `hasMore`.
+- **Deprecated:** On the event feed, the `page` parameter and the keys `rows`, `page`, `page_size`, `total_rows` and `_timing` are removed in the first breaking release after 2027-02-15.
+
+### Sign-in and sessions
+
+- **Fixed:** In the Swift client, signing in as another user in the same process opens the new user's databases without a relaunch, and calling `rebindUserScopedStorage()` is no longer needed.
+
 ## 2026-11-23
 
 ### Databases

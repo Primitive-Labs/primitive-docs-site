@@ -406,7 +406,7 @@ export default defineFunction({
       scope: input.householdId,
       variables: { householdId: input.householdId },
     });
-    // => { sessionId }; ctx.user becomes the session's owner
+    // => { sessionId, timing }; ctx.user becomes the session's owner
   },
 });
 ```
@@ -414,6 +414,11 @@ export default defineFunction({
 Drive everything from `sessionId`: open, send, upload and read all take it alone. The
 session's conversation is a db3 with the same id, held by the session: its members read it,
 and nothing writes, shares or deletes it except the session's own calls.
+
+`timing` is the create's milliseconds: `totalMs`, `resolveMs`, `db3Ms`, `bindMs`, `rowsMs`
+(overlapping steps each report their own). The view's `session` record carries the same as
+`createTotalMs`, `createResolveMs`, `createDb3Ms`, `createBindMs`, `createRowsMs` shortly after
+the create; `createTotalMs` stops at the rows written, so it is slightly under `totalMs`.
 
 The owner is `userId`, else the invoking user. `createSession` works from any kind of run:
 one with no caller (cron, a webhook) must pass `userId` (`FUNCTION_SUBJECT_REQUIRED`), and
@@ -704,10 +709,16 @@ Each view message's `steps` are its turn's timed rows, by `seq`: `kind`, `status
 | Kind | Times |
 | --- | --- |
 | `model_call` | One model round; `providerDurationMs`, token usage, `cost` |
-| `tool_call` | One server tool run; `functionName`, `functionVersion` |
+| `tool_call` | One server tool run; `functionName`, `functionVersion`, `dispatchMs`, `authorizeMs`, `handlerMs` |
 | `client_call` | One client tool call, from the call written to its answer arriving |
 | `context_call` | The turn context function |
 | `history_call` | The history function, per model round |
+
+A `tool_call` step splits `durationMs`: `handlerMs` (the handler), `authorizeMs` (absent
+without `authorize`), `dispatchMs` (platform time before the handler, less `authorize`); the
+rest is placing the result. The step ends just before the write that records the result; that
+write is the gap to the next step's `startedAt`. A call refused before its handler has no
+`handlerMs`/`dispatchMs`; a task tool's step has `dispatchMs` for its start.
 
 A `client_call` step's `callId` and `toolName` match the call's part; `resolvedByUserId` is the
 member whose answer or cancel made it final. An approval-gated client tool has one step over

@@ -138,6 +138,10 @@ The basic call is shown in **List / URL / read** above. `downloadUrl` is synchro
 {{#lang swift}}
 A typed `read(blobId:as:)` overload also JSON-decodes a blob into any `Decodable` type. When the client is offline and the blob has no local copy, `read` throws `JsBaoError` with code `.offline` without sending a request.
 
+A local copy confirmed less than 30 minutes ago is served with no request. An older one is checked by the `read` that finds it, while the client is online: `304` keeps it and restarts the 30 minutes; `403` or `404` (access revoked, blob deleted) removes every local copy of the blob and the read throws; `200` replaces it. Offline, or when the check cannot decide (network error, `401`, `429`, `5xx`), the copy is served as it is. A copy whose upload is still queued is never checked or removed. A copy is served only to the user it was kept under, a blob over 10 MB is not kept, and a database's copies are removed when the client learns it is gone or evicted (`Db3GoneEvent`, `Db3EvictedEvent`). Local copies live in memory; queued uploads survive a restart.
+
+A `read` or `prefetch` belongs to the user signed in when it is called. Once another user is signed in, `read` sends nothing and throws `JsBaoError` `.blobReadIdentityChanged`, and `prefetch` stops; read again as the new user.
+
 ```swift
 let payload = try await blobs.read(blobId: blobId, as: MyCodable.self)
 ```
@@ -181,7 +185,13 @@ The upload queue is keyed by user identity, retries with exponential backoff (2s
 
 An upload whose request fails for a retryable reason (no connection, a timeout, a `5xx`) is queued the same way and answers `bytesTransferred: 0`; a refusal such as a `403` throws and queues nothing.
 
+{{#lang ts}}
+A `409` (other bytes already stored under the `blobId`) is a refusal too, and is never retried, also when it answers a background attempt of an upload queued offline: the upload leaves `uploads()` with its local copy and `blobs:upload-failed` fires once with `willRetry: false`. Upload under a new `blobId`, or `read` the stored blob.
+
+{{/lang}}
 {{#lang swift}}
+A `409` is a refusal too: other bytes are already stored under the id. The first attempt throws `HttpError` 409, and a queued attempt answered 409 is dropped with one `blobs:upload-failed` event, `willRetry: false`. Upload the bytes under a new `blobId`.
+
 The queue is kept in the client's SQLite database, so it survives a restart with `storageConfig: .sqlite(...)` (the default); with `.memory` it lasts only as long as the client. Restored uploads are listed once `waitForStorageReady()` returns.
 {{/lang}}
 
@@ -219,7 +229,7 @@ Put the URL in an `<img>` or `<video>` source. In an app built from the Vue temp
 Where no worker controls the page (`blobs.hasServiceWorkerControl()` is `false`, as after a hard reload), read the bytes with `blobs.read(blobId, { as: "blob" })` and use `URL.createObjectURL(blob)` as the source; revoke it with `URL.revokeObjectURL` when done.
 {{/lang}}
 {{#lang swift}}
-`BlobImage` is in the `JsBaoClientUI` product (`import JsBaoClientUI`), which the Swift template links. It has the `AsyncImage` shapes: `BlobImage(blobs, blobId:)`, the `content:placeholder:` form above, and `BlobImage(blobs, blobId:) { phase in … }` over `BlobImagePhase` (`.empty`, `.success(Image)`, `.failure(Error)`). It loads through `read`: the user's auth, the copy already on the device, and `JsBaoError` `.offline` when the client is offline with no local copy. The load restarts when the client, the database or the blob changes.
+`BlobImage` is in the `JsBaoClientUI` product (`import JsBaoClientUI`), which the Swift template links. It has the `AsyncImage` shapes: `BlobImage(blobs, blobId:)`, the `content:placeholder:` form above, and `BlobImage(blobs, blobId:) { phase in … }` over `BlobImagePhase` (`.empty`, `.success(Image)`, `.failure(Error)`). It loads through `read`: the user's auth, the copy already on the device, and `JsBaoError` `.offline` when the client is offline with no local copy. The load restarts when the client, the database or the blob changes. It shows a bucket's blob the same way: `BlobImage(client.blobBuckets.blobs(bucket), blobId:)`.
 
 With an image library (Kingfisher, Nuke), send `blobs.downloadRequest(blobId:disposition:attachmentFilename:)`: a `URLRequest` for the download URL with the user's `Authorization` header, built from the token in force when it is called. A bare `downloadUrl` in `AsyncImage` is refused with `401`.
 {{/lang}}

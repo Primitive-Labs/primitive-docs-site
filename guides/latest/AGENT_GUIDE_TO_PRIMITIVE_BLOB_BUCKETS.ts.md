@@ -4,55 +4,94 @@ Guidelines for AI agents implementing bucket storage in Primitive apps. **Blob b
 
 ## Bucket operations
 
-The API is **flat** (`client.blobBuckets.upload(bucketIdOrKey, …)`), not a `.bucket(key)` builder, and accepts `tags: string[]` — there is no arbitrary `metadata` field on upload.
+A bucket's blobs are `client.blobBuckets.blobs(bucketIdOrKey)`: one object with `upload`, `read`, `prefetch`, `list`, `get`, `delete`, `deleteBatch`, `downloadUrl`, `uploads` and the pause/resume controls, the set a database's `client.db3.blobs(db3Id)` has. Uploads queue on the device and survive a restart, and reads are served from the device's copy first (see **Offline queue and device copies**). Bucket administration and signed URLs stay on `client.blobBuckets`. Upload accepts `tags: string[]` — there is no arbitrary `metadata` field.
 
 ### Upload
 
 ```typescript
-  const { blobId } = await client.blobBuckets.upload("avatars", {
+  const blobs = client.blobBuckets.blobs("avatars");
+  const { blobId } = await blobs.upload(data, {
     filename: "alice.jpg",
     contentType: "image/jpeg",
-    data,
     tags: ["profile"],
   });
 ```
 
 A blob's id is a ULID: the client mints one, or pass `blobId` to choose it. The same bytes uploaded under an id again store nothing and answer `bytesTransferred: 0`, so a retry under the same id is safe; other bytes under the id are refused with `409`, and an id that is not a ULID with `400`.
 
+
 ### Read (signed URL / download)
 
 ```typescript
-  // Signed URL (for <img> tags, etc.)
-  const { url } = await client.blobBuckets.getSignedUrl("avatars", blobId, 3600);
+  const blobs = client.blobBuckets.blobs("avatars");
 
-  // Or download the bytes directly
-  const bytes = await client.blobBuckets.download("avatars", blobId);
+  // The bytes: from the device's copy when there is one, else downloaded and kept
+  const image = (await blobs.read(blobId, { as: "blob" })) as Blob;
+  const src = URL.createObjectURL(image); // for an <img> tag
+
+  // Or a signed URL anyone can load until it expires
+  const { url } = await client.blobBuckets.getSignedUrl("avatars", blobId, 3600);
 ```
+
+`read(blobId, { as })` returns the device's copy when there is one, else downloads the bytes and keeps them; offline with no copy it rejects without a request.
 
 A download, direct or signed, is `inline` only for `image/*` other than SVG, `audio/*` and `video/*`; every other type is an `attachment`, and every answer carries `nosniff`. Over HTTP the bytes are `GET …/blobs/{blobId}/download` (`304` on `If-None-Match`, `206` on `Range`, and a `HEAD` form) and the metadata is `GET …/blobs/{blobId}`.
 
 ### List / metadata / delete
 
 ```typescript
+  const blobs = client.blobBuckets.blobs("avatars");
+
   // List blobs in the bucket
-  const { items, nextCursor } = await client.blobBuckets.list("avatars", { limit: 50 });
+  const { items, nextCursor } = await blobs.list({ limit: 50 });
 
   // One blob's metadata
-  const meta = await client.blobBuckets.getMetadata("avatars", blobId);
+  const meta = await blobs.get(blobId);
 
   // Delete a blob
-  await client.blobBuckets.delete("avatars", blobId);
+  await blobs.delete(blobId);
 
   // Delete a batch of blobs (up to 500 ids) in one call
-  const batchResult = await client.blobBuckets.delete("avatars", expiredIds);
+  const batchResult = await blobs.deleteBatch(expiredIds);
   // batchResult: { deleted, blobIds, bucketId }
 ```
 
-`delete(id)` removes one blob. `delete(ids)` removes up to 500 blobs and returns `{ deleted, blobIds, bucketId }`; an empty array does nothing. The batch checks every ID before deleting anything.
+`delete(id)` removes one blob. `deleteBatch(ids)` removes up to 500 blobs and returns `{ deleted, blobIds, bucketId }`; an empty array does nothing. The batch checks every ID before deleting anything. Once the server accepts, the device drops its copy of each id and any upload of it queued for this bucket; a refused delete changes nothing on the device.
 
 **Gotcha when retrying deletion:** missing blobs still undergo access checks with `record.blobCreatedBy == null`. An uploader-only policy can therefore reject a retry. For idempotent cleanup, allow missing blobs as well: `record.blobCreatedBy == null || record.blobCreatedBy == user.userId`.
 
 From the CLI, `primitive blob-buckets head <bucket-id-or-key> <blob-id>` prints one blob's metadata (size, content type, sha256, tags, uploader, `createdAt`) without downloading the bytes — the `getMetadata` call as a command; add `--json` for the raw `BlobInfo`. `primitive blob-buckets delete-blob <bucket-id-or-key> <blob-id...>` deletes one or many — multiple ids go through the batch endpoint as one all-or-nothing call, and `--batch` forces the batch endpoint even for a single id.
+
+### Offline queue and device copies
+
+```typescript
+  const blobs = client.blobBuckets.blobs("avatars");
+
+  // Bucket uploads carry bucketId on every upload event
+  client.on("blobs:upload-completed", (event) => {
+    if (event.bucketId === "avatars") console.log("stored", event.blobId);
+  });
+
+  await client.setNetworkMode("offline");
+  const { blobId } = await blobs.upload(photo, { tags: ["profile"] }); // bytesTransferred: 0
+  console.log(blobs.uploads()); // [{ blobId, bucketId: "avatars", status: "pending", … }]
+
+  // Read from the device: an upload made here, a blob read or prefetched before
+  const bytes = await blobs.read(blobId);
+
+  // Keep blobs on the device ahead of going offline
+  await client.setNetworkMode("online");
+  await blobs.prefetch(blobIds);
+```
+
+- An upload made offline, or that hits a network error, resolves `bytesTransferred: 0` and stays queued; the queue sends it when the network returns, also after a restart. A refusal (`409` for other bytes under the id, `403`, `404`) rejects, is dropped, and fires `blobs:upload-failed` with `willRetry: false`.
+- `uploads()` and the pause/resume controls cover this bucket's queued uploads only; each `blobs:upload-*` event of a bucket upload carries `bucketId`.
+- Copies and queued uploads are the signed-in user's, filed under the bucket string the object was built with.
+
+**Gotchas**
+
+- `blobs(bucketKey)` and `blobs(bucketId)` keep separate copies and queues on the device. Pick one identifier per bucket and use it everywhere.
+- A chosen `blobId` that is not a ULID rejects on the device with `code: "BLOB_ID_NOT_ULID"`; one already queued here for another target or with other bytes rejects with `code: "BLOB_ID_ALREADY_QUEUED"`. Nothing is stored or sent for either.
 
 ### Bucket admin (create / list / get / delete)
 
@@ -185,19 +224,22 @@ Don't reach for `permanent` for short-lived content — pay only for what you ne
 
 ## Client API
 
-The bucket API lives at `client.blobBuckets`. **All methods take `bucketIdOrKey` as a positional argument** — there is no per-bucket context object. The core operations (upload, signed URL, download, list, metadata, delete) are shown in **Bucket operations** above; bucket admin in **Bucket admin**.
+Bucket administration and signed URLs live at `client.blobBuckets`, taking `bucketIdOrKey` as their first argument; a bucket's blobs live at `client.blobBuckets.blobs(bucketIdOrKey)`. The core operations (upload, signed URL, read, list, metadata, delete) are shown in **Bucket operations** above; bucket admin in **Bucket admin**.
 
 Notes on the surface:
 
-- **Upload** `tags: string[]` is the only extra metadata — there is no arbitrary `metadata` field; `blobId` (a ULID) is optional. Result: `{ blobId, bucketId, filename, contentType, numBytes, sha256, tags, createdBy, createdAt, etag, bytesTransferred }`.Accepts `data: ArrayBuffer | Uint8Array | Blob | string`; a `File` works (it's a `Blob`).- **Signed URL** defaults to 300s, min 30s, max 86400s (clamped server-side). Result: `{ url, token, expiresAt (unix seconds), expiresInSeconds }`. The URL opens only the blob it was minted for: once that blob is deleted or replaced under its id, it is refused with `403`.
-- **Download** returns the blob bytes via an authenticated request.The result is an `ArrayBuffer`.- **List** is cursor-paginated; default limit 100, max 1000.
+- **Upload** `tags: string[]` is the only extra metadata — there is no arbitrary `metadata` field; `blobId` (a ULID) is optional. Accepts a `File`, `Blob`, `Uint8Array` or `ArrayBuffer` and resolves `{ blobId, numBytes, contentType, bytesTransferred }`; `get(blobId)` answers the stored metadata.
+- **Signed URL** defaults to 300s, min 30s, max 86400s (clamped server-side). Result: `{ url, token, expiresAt (unix seconds), expiresInSeconds }`. The URL opens only the blob it was minted for: once that blob is deleted or replaced under its id, it is refused with `403`.
+- **Read** answers a `Uint8Array` by default, or `as: "text" | "blob" | "arrayBuffer"`, from the device's copy when there is one.
+- **List** is cursor-paginated; default limit 100, max 1000.
 
 ### Gotchas when reading files
 
 ```typescript
-// DON'T: try to use a per-bucket context object — it doesn't exist.
+// DON'T: invent a `.bucket(key)` builder — the bucket's blob object is blobs(key).
 const bucket = client.blobBuckets.bucket("avatars"); // TypeError
-await bucket.upload(...);                            // TypeError
+// Correct:
+const blobs = client.blobBuckets.blobs("avatars");
 
 // DON'T: invent a `signedUrl` method — the actual name is getSignedUrl.
 await client.blobBuckets.signedUrl("avatars", blobId, { expiresInSeconds: 3600 });
@@ -207,12 +249,12 @@ await client.blobBuckets.getSignedUrl("avatars", blobId, 3600);
 // DON'T: attach `metadata: {...}` at upload time. The bucket upload API only
 // accepts `tags: string[]`. There is no arbitrary metadata field, and even
 // `tags` are stored as object metadata — they don't gate access on their own.
-await client.blobBuckets.upload("k", { filename, data, metadata: {} }); // ignored
+await blobs.upload(data, { filename, metadata: {} }); // does not compile
 
 // DON'T: ask for a >24h signed URL — the server clamps to 86400s.
 await client.blobBuckets.getSignedUrl("k", id, 7 * 86400); // becomes 86400
 
-// DON'T: put auth-required URLs in <img src>. Use a signed URL or download() + Blob URL.
+// DON'T: put auth-required URLs in <img src>. Use a signed URL or read(id, { as: "blob" }) + Blob URL.
 imgEl.src = `/app/${appId}/api/blob-buckets/${bucketId}/blobs/${blobId}/download`; // 401
 ```
 
@@ -222,19 +264,15 @@ The signed-URL call is shown in **Read (signed URL / download)** above. A signed
 
 The signed-URL request endpoint requires `member` permission on the app, so generation itself is restricted to authenticated app users — even for a `public` bucket. The resulting URL is then unauthenticated.
 
-To display a bucket image, point an element at the returned `url`:
+### Displaying images
 
 ```typescript
-const { url, expiresAt } = await client.blobBuckets.getSignedUrl(
-  "avatars",
-  blobId,
-  3600
-);
-imgEl.src = url;
-
-// Cache the URL (and re-fetch a new one slightly before expiresAt). Don't call
-// getSignedUrl on every render — each call is a server round-trip.
+  const { url } = await client.blobBuckets.getSignedUrl("avatars", blobId, 3600);
+  img.src = url;
 ```
+
+Cache the URL and fetch a new one slightly before `expiresAt`. Don't call `getSignedUrl` on every render — each call is a server round-trip.
+
 
 ---
 

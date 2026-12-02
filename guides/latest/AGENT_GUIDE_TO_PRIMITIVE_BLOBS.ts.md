@@ -223,6 +223,8 @@ The upload queue is keyed by user identity, retries with exponential backoff (2s
 
 An upload whose request fails for a retryable reason (no connection, a timeout, a `5xx`) is queued the same way and answers `bytesTransferred: 0`; a refusal such as a `403` throws and queues nothing.
 
+A `409` (other bytes already stored under the `blobId`) is a refusal too, and is never retried, also when it answers a background attempt of an upload queued offline: the upload leaves `uploads()` with its local copy and `blobs:upload-failed` fires once with `willRetry: false`. Upload under a new `blobId`, or `read` the stored blob.
+
 
 ---
 

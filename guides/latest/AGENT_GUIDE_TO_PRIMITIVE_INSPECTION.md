@@ -55,7 +55,7 @@ primitive db3 records query <db3-id> <model-name> --filter '{...}' --explain  # 
 primitive db3 schema <db3-id>                          # models and fields, declared and observed
 primitive db3 type get <db3-id>                        # the type the database has
 primitive db3 indexes list <db3-id>                    # its indexes
-primitive db3 stats <db3-id>                           # record counts and size
+primitive db3 stats <db3-id>                           # record counts, size, last record write (lastModifiedAt) and metadata time
 primitive db3 inspect <db3-id>                         # sync diagnostics for one database
 
 # Rate limits
@@ -164,6 +164,10 @@ Slow invocations are included when their records become available. The command a
 ## Server Timing
 
 Every REST response carries `Server-Timing: total;dur=<milliseconds>`, readable from any HTTP tooling (not just a browser's Network panel), to attribute slow requests to server-side handler work.
+
+A request that reads or writes stored files (blob upload, download, delete) adds `r2` (milliseconds summed across its file storage calls), `r2Calls` (the call count) and `r2Max` (the slowest call, named in its `desc`). A download's `r2` ends when the file is found, before its bytes are sent. A request with no storage call carries none of the three.
+
+A blob download adds `blobR2Ops` (storage calls after the access check: 1 read from storage, 0 served from the server's cache), `blobR2Ms` (their milliseconds) and `blobCacheHit` (1 from the cache). A blob another reader downloaded recently is usually a cache hit, so the first download is the slow one. A `HEAD` of a download URL adds `blobR2Ops` and `blobR2Ms`.
 
 `client.db3.create` / `getOrCreateWithAlias` and alias lookups add one entry per step that ran — `db3Lookup`, `db3Install`, `db3Begin`, `db3Row` — so a slow create shows which step took the time. A create also reports the new database's first request: `db3Room<Stage>` entries for the stages it timed (`db3RoomRead`, `db3RoomTables`, `db3RoomJudge`, ...) and `db3RoomResidual` for the part it could not time (startup and transport).
 

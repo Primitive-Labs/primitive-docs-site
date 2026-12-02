@@ -103,7 +103,7 @@ A type is the schema for every database of that type, every client, and every fu
 | `[models.<key>.relationships.<rel>]` | `type` = `refersTo` \| `hasMany` (`model`, `related_id_field`, optional `order_by_field`, `order_direction`) or `hasManyThrough` (`model`, `join_model`, `join_model_local_field`, `join_model_related_field`) |
 | `[triggers.<key>] triggers = [...]` | `{ on = "create"\|"update"\|"save", when = "<CEL>", set = { field = "<CEL>" } }` or `refuse = { code = "…", message = "…" }` |
 
-**Defaults.** A `default` is written on create. A scalar field with a literal default (not a string set, not a generator such as `"$now"`, not a string starting with `$`) reads the default whenever the stored value is missing, `null` or of another kind (judged as stored: `"5"` in a number field, `1` in a boolean field) on every read: the generated web and iOS models, `ctx.db3` and the record routes, a database filling from the type revision it holds. It is typed non-optional there (web model, iOS model, the function `Db3` row and the row projection an `outputSchema` ref inlines); a create may omit it, and a typed write of `null` to it does not compile. In a document with Yjs state a stored `0` or `1` in a boolean field still reads `false` or `true`. A database record without a string set reads the set's default. The read stores nothing: a saved `null` stays `null`, a change trigger's payload and socket sync carry the stored row, and a read that selects fields (an include's `projection`) fills only those. Filters, sorts, counts, aggregates and cursors compare stored values: `{ completed: false }` misses a record stored without `completed`; add `{ completed: { $exists: false } }` under `$or`. An `include` relates records by stored keys, never by a filled default. A page of a typed database is measured with its defaults filled, so it can end earlier.
+**Defaults.** A `default` is written on create. A scalar field with a literal default (not a string set, not a generator such as `"$now"`, not a string starting with `$`) reads the default whenever the stored value is missing, `null` or of another kind (judged as stored: `"5"` in a number field, `1` in a boolean field) on every read: the generated web and iOS models, `ctx.db3` and the record routes, a database filling from the type revision it holds. It is typed non-optional there (web model, iOS model, the function `Db3` row and the row projection an `outputSchema` ref inlines); a create may omit it, and a typed write of `null` to it does not compile. In a document with Yjs state a stored `0` or `1` in a boolean field still reads `false` or `true`. A database record without a string set reads the set's default. The read stores nothing: a saved `null` stays `null`, a change trigger's payload and socket sync carry the stored row, and a read that selects fields (a query's or an include's `projection`) fills only those and never adds back a field it leaves out. Filters, sorts, counts, aggregates and cursors compare stored values: `{ completed: false }` misses a record stored without `completed`; add `{ completed: { $exists: false } }` under `$or`. An `include` relates records by stored keys, never by a filled default. A page of a typed database is measured with its defaults filled, so it can end earlier.
 
 Trigger and `autoPopulatedFields` expressions see `user.userId`, `user.writer`, `record.*`, `database.id`, `now()` and `lookup()`. A rule never writes `id`. `user.writer` is `"user"` (a member's device or API call, or a function acting `asUser`), `"function"` (a server function someone invoked; `user.userId` is that member) or `"system"` (cron, webhook, database change, `--as system`; `user.userId` is `sys:<appId>`). Keep members off a model only your functions write with `{ on = "save", when = "user.writer == 'user'", refuse = { code = "PIPELINE_ONLY" } }`. It stops saves and batches, not a bulk load by anyone with write access: a guard against app mistakes, not an access boundary (for that, a sync-off database only functions write). A `refuse` reaches the writer as `DB3_TRIGGER_REFUSED` with your code in `error.details.reason`; values a rule set come back as `appliedFields` (server calls) and sync to devices with the record. Reading a field the record lacks is an error, not `false`: a refusing trigger whose `when` errors refuses the write with reason `TRIGGER_EVALUATION_FAILED`, and a `set` trigger's is skipped, so guard optional fields (`has(record.status) && record.status == 'blocked'`). `has()` takes a path that starts at a name; for a looked-up record's field write `lookup('m', record.ref).?field.hasValue()`. Push refuses an expression that can never be evaluated, naming the trigger and the failing term.
 
@@ -255,6 +255,15 @@ const { count } = await tasks.count({ filter: { completed: false } });
 
 Operators: `$eq $ne $gt $gte $lt $lte $in $nin $exists`, text `$startsWith $endsWith $containsText`, string sets `$contains $all $size`, and `$and $or`. Values compare as stored (`{ n: 5 }` never matches `"5"`). `{ field: null }` matches unset and stored-null; `$exists: false` only never-written; `$ne`/`$nin` also match unset/null; `{ field: { $eq: null } }` matches nothing. Sorting puts unset and null together — first ascending, last descending. A field can't go back to never-written once a write names it: assigning `undefined` (or `null`) stores `null`, with no operation that removes the key again; clearing a field means writing `null` to it, after which `$exists: false` stops matching but `{ field: null }` still does.
 
+**Only some fields.** `projection` answers the listed fields plus `id` and `type` (`{ title: 1, priority: 1 }`), or every field but the listed ones (`{ notes: 0 }`); never mix `1` and `0`, and never `id: 0`. A listed field a record doesn't hold is absent from its row. `filter`, `sort` and `include` may name fields it leaves out.
+
+```ts
+const page = await tasks.query({ filter: { completed: false }, projection: { title: 1, priority: 1 } });
+// page.items: { id, title, priority }[] — page.items[0].notes fails the push typecheck
+```
+
+In a function the keys are checked against the model and the rows typed to them; in a literal `batchRead`/`batch` list each `query` read's projection is checked against its own model and narrows its result. A projection whose keys aren't known at compile time (a `Db3Projection` variable, or a list that isn't a literal) gives rows with `id` and every other field optional. Same option on `client.db3.records(id).query<Row, { title: 1 }>(model, { projection })`, Swift `.query(model:…, projection: ["title": 1])` in `batchRead`/`batch`, and `primitive db3 records query … --projection '<json>'`. A projected page can hold more records than a whole-record page (the 8 MiB page limit counts answered rows), so its `hasMore` and cursors can differ; paging to the end visits the same records in the same order.
+
 ### Aggregations
 
 `aggregate` returns one row per group: the group's values under `group`, each operation's result beside it as `count` or `<type>_<field>`. Operations: `count`, `sum`, `avg`, `min`, `max`.
@@ -309,7 +318,7 @@ A generated model can check a filter, sort and aggregate against its fields at c
 ```
 
 
-Every generated model has `fields`, one token per field (`id` included; none for a `vector` field), and conforms to `TypedQueryModel`, which adds `query(where:sort:options:)`, `queryPaged(where:sort:options:)`, `queryOne(where:sort:options:)` (each also with `include:`), `count(where:options:)` and `aggregate(groupBy:operations:where:sort:limit:documents:db3:)` beside the `DocumentFilter` forms, which are unchanged. A token's type fixes its operators and operand: `eq`/`ne`/`in`/`notIn`/`exists`/`isNull` on every kind but string sets and JSON; `gt`/`gte`/`lt`/`lte` on `string`, `id`, `date` (an ISO `String`, not a `Date`) and `number` (`Double`); `startsWith`/`endsWith`/`containsText` on `string` and `stringset`; `contains`/`all`/`size` on `stringset` (`size(2)` or comparisons, `size(.gte(1), .lt(3))`); a JSON field only `exists`; a shared-enum field takes its enum or a `String`. A field the model lacks, a wrong-typed operand or a missing operator fails to compile. Combine with `ModelFilter.and([...])`/`.or([...])`; `ModelFilter(unchecked: DocumentFilter)` for what tokens can't say (`$search`). `sort: [.asc(f.x), .desc(f.y)]` is sent as `sortOrder` in that order; with an `options` that sets `sort` or `sortOrder` too it throws `.invalidArgument`. Aggregate levels: `f.x.group` (a `stringset` facet answers the member `String`), `f.tags.has("m")` (`Bool`), `f.date.period(.month)` (`String`); operations: `Model.aggregateCount()` (`Int`), `f.n.sum()`/`avg()` (`Double`), `min()`/`max()` (the field's type), each with `as:` for a custom result key. `row[key]` answers `Value?` (`nil` for a key not requested); `row.raw` is the `aggregate(_:)` row.
+Every generated model has `fields`, one token per field (`id` included), and conforms to `TypedQueryModel`, which adds `query(where:sort:options:)`, `queryPaged(where:sort:options:)`, `queryOne(where:sort:options:)` (each also with `include:`), `count(where:options:)` and `aggregate(groupBy:operations:where:sort:limit:documents:db3:)` beside the `DocumentFilter` forms, which are unchanged. A token's type fixes its operators and operand: `eq`/`ne`/`in`/`notIn`/`exists`/`isNull` on every kind but string sets, vectors and JSON; `gt`/`gte`/`lt`/`lte` on `string`, `id`, `date` (an ISO `String`, not a `Date`) and `number` (`Double`); `startsWith`/`endsWith`/`containsText` on `string` and `stringset`; `contains`/`all`/`size` on `stringset` (`size(2)` or comparisons, `size(.gte(1), .lt(3))`); a JSON or `vector` field only `exists`; a shared-enum field takes its enum or a `String`. A field the model lacks, a wrong-typed operand or a missing operator fails to compile. Combine with `ModelFilter.and([...])`/`.or([...])`; `ModelFilter(unchecked: DocumentFilter)` for what tokens can't say (`$search`). `sort: [.asc(f.x), .desc(f.y)]` is sent as `sortOrder` in that order; with an `options` that sets `sort` or `sortOrder` too it throws `.invalidArgument`. Aggregate levels: `f.x.group` (a `stringset` facet answers the member `String`), `f.tags.has("m")` (`Bool`), `f.date.period(.month)` (`String`); operations: `Model.aggregateCount()` (`Int`), `f.n.sum()`/`avg()` (`Double`), `min()`/`max()` (the field's type), each with `as:` for a custom result key. `row[key]` answers `Value?` (`nil` for a key not requested); `row.raw` is the `aggregate(_:)` row.
 
 ### Includes
 
@@ -388,6 +397,24 @@ Batches: `client.db3.batch(db3Id, [...])` takes `.create`, `.patch`, `.delete`, 
   }
 ```
 
+
+Parallel transactions: send each record's writes as one `client.db3.batch`; parallel batches each apply on their own, all or none.
+
+```swift
+  try await withThrowingTaskGroup(of: Void.self) { group in
+    for taskId in taskIds {
+      group.addTask {
+        _ = try await client.db3.batch(db3Id, [
+          .patch(model: "tasks", id: taskId, data: ["completed": true]),
+          .create(model: "tasks", data: ["title": .string("Review \(taskId)")]),
+        ])
+      }
+    }
+    try await group.waitForAll()
+  }
+```
+
+
 Server function writes:
 
 ```ts
@@ -432,7 +459,7 @@ Batch writes: `create`, `patch`, `delete`, `upsert` (`constraint`: a `unique` fi
 
 Server function: `await ctx.db3(id, "workspace").batchRead([{ model: "tasks", action: "count" }, ...])`, or `.model("tasks").batchRead([{ action: "count" }])`. Each result is typed by the read at its position: after `if (r.ok)`, a `query` read's `items` are that model's rows (as `model(m).query()` types them), a `count` read has `count`, an `aggregate` read `result`; a mixed `batch`'s `reads` likewise, in op order, writes skipped. No cast is needed, and a field the model doesn't declare, or a cast to an unrelated row type, fails the push typecheck. CLI: `primitive db3 records batch-read <db3-id> --data-file reads.json` (one line per result; `--partial`, `--json`).
 
-- Up to 100 reads; no read may use another's result.
+- Up to 100 reads; no read may use another's result. A `query` read takes `projection` as `query` does.
 - The whole answer is at most 8 MiB: a page that would pass it ends early with `hasMore`; a read that still can't fit (a first record, a page with `include`, aggregate rows) is refused `DB3_PAGE_TOO_LARGE` with `details.index`.
 - By default the first refused read refuses the request (its code, `details.index`, `details.model`); with `atomic: false` it is answered `{ ok: false, code, status, error }` in its place.
 - A batch of reads needs read access; a batch with writes needs write access even if it carries only reads (`records/batch` is refused 403 to a reader).
@@ -551,7 +578,7 @@ To move a database: `primitive db3 export <db3-id> --output <dir>`, then `primit
 
 ### From the CLI
 
-For inspecting or fixing data by hand (admin login), not app code: `primitive db3 records query|count|aggregate|save|patch|delete|increment <db3-id> <model> …`, `primitive db3 records batch <db3-id> --data-file <file>` (at most 1,000 operations per call, atomic: `create` with an optional `id`, `patch`, `increment`, `delete`, `upsert`, each with an optional `condition`, and reads; a larger file is refused before sending — use `primitive db3 ingest`), `primitive db3 records batch-read <db3-id> --data-file <file>`, `primitive db3 schema <db3-id>`, `primitive db3 inspect <db3-id>`.
+For inspecting or fixing data by hand (admin login), not app code: `primitive db3 records query|count|aggregate|save|patch|delete|increment <db3-id> <model> …` (`query` takes `--filter`, `--sort`, `--limit`, `--cursor`, `--include` and `--projection`, each JSON but the limit and cursor), `primitive db3 records batch <db3-id> --data-file <file>` (at most 1,000 operations per call, atomic: `create` with an optional `id`, `patch`, `increment`, `delete`, `upsert`, each with an optional `condition`, and reads; a larger file is refused before sending — use `primitive db3 ingest`), `primitive db3 records batch-read <db3-id> --data-file <file>`, `primitive db3 schema <db3-id>`, `primitive db3 inspect <db3-id>`.
 
 ### Indexes
 
@@ -862,7 +889,7 @@ A `DB3_DISPOSED` rejection carries a `reason` in its details saying why the subs
 
 Every generated model has `subscribe(callback)` → unsubscribe function; it fires on local and remote changes. Re-run the query in the callback.
 
-In the iOS template, `BaoDataLoader` wraps this: `bind(client:subscribeTo:load:)` re-runs `load` when the subscribed models or the database change, and `phase` is `.loading`, `.empty` or `.loaded(data)`. A change made while `isPaused` is true reloads once when `isPaused` goes back to false.
+In the iOS template, `BaoDataLoader` wraps this: `bind(client:subscribeTo:load:)` re-runs `load` when the subscribed models or the database change, and `phase` is `.loading`, `.empty` or `.loaded(data)`. A change during a load lets that load land, then runs one more load. A change made while `isPaused` is true reloads once when `isPaused` goes back to false.
 
 ```swift
     Group {
@@ -873,10 +900,11 @@ In the iOS template, `BaoDataLoader` wraps this: `bind(client:subscribeTo:load:)
       }
     }
     .task {
+      loader.ready = false
       let sub = try? client.db3.subscribe(db3Id)
       try? await sub?.available()
-      loader.documentReady = true
-      loader.bind(client: client, subscribeTo: [.onModel(subscribe: Task.subscribe)]) { _ in
+      loader.ready = true
+      loader.bind(client: client, subscribeTo: [.onDb3Events, .onModel(subscribe: Task.subscribe)]) { _ in
         (try? Task.query(["completed": false], options: QueryOptions(sortOrder: [("priority", -1)], db3: [db3Id]))) ?? []
       }
     }
