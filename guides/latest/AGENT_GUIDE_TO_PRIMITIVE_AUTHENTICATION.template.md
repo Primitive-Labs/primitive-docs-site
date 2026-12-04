@@ -54,16 +54,18 @@ Use `emailSignInEnabled` to control email sign-in UI. It defaults to `true`.
 
 ### Passkey RP config (`passkeyRpConfig`)
 
-`passkeyRpConfig` is a map keyed by RP ID (a bare domain — no protocol, no port, no path), with each value `{ name: string }`. One app can register passkeys against several origins (e.g. `app.example.com` and `staging.example.com`):
+`passkeyRpConfig` is a map keyed by RP ID (a bare domain — no protocol, no port, no path), with each value `{ name: string, androidCertHashes?: string[] }`. One app can register passkeys against several origins (e.g. `app.example.com` and `staging.example.com`):
 
 ```jsonc
 "passkeyRpConfig": {
-  "app.example.com":     { "name": "Example" },
+  "app.example.com":     { "name": "Example", "androidCertHashes": ["<base64url SHA-256>"] },
   "staging.example.com": { "name": "Example (staging)" }
 }
 ```
 
-`getAuthConfig()` returns the effective map. Configure passkeys via `passkeyRpConfig`.
+`androidCertHashes` lists the Android signing certificates whose passkeys that RP accepts (the origin `android:apk-key-hash:<hash>`): 1 to 20 distinct unpadded base64url SHA-256 values (43 characters), omitted when none. A `keytool` colon-hex fingerprint is refused; convert it first.
+
+`getAuthConfig()` returns the effective map without `androidCertHashes`. Configure passkeys via `passkeyRpConfig`.
 {{/lang}}
 
 ## Email Sign-In (One Email, One or Two Credentials)
@@ -295,6 +297,13 @@ When the callback page can construct a client (you already have the JWT or are h
 
 {{#lang ts}}
 If your app uses a refresh proxy, also pass `refreshProxyBaseUrl` (e.g. `` `${window.location.origin}/proxy` ``) and `refreshProxyCookieMaxAgeSeconds` to `exchangeOAuthCode`.
+
+**Watch out when handling the callback:**
+
+- The `state` is bound to the browser tab that called `startOAuthFlow`. `handleOAuthCallback`, `handleSignInCallback` and `exchangeOAuthCode` accept it only from that tab, on the same origin, once, and within an hour. Anything else rejects with `AuthError` `INVALID_TOKEN` (`TOKEN_EXPIRED` after an hour) and sends no request. Serve the callback route from the app's own origin and let Google's redirect return to the starting tab.
+- Run the exchange once per callback. A handler that runs twice (a React StrictMode effect, a re-mounted component) gets `INVALID_TOKEN` on the second run; guard it.
+- Pass the `state` exactly as it arrived. A rebuilt or edited state is refused.
+- The exchange needs `sessionStorage`; with it blocked, Google sign-in fails with `INVALID_TOKEN`.
 {{/lang}}
 
 **Don't:**
@@ -342,6 +351,29 @@ For Apple, this only resolves on **first** sign-in (`isNewUser == true`); a repe
 
 Gate the buttons on the auth config: `googleSignInAvailable` for Google — the provider enabled and this app's `ios` client entry usable — and `hasApple` for Apple (`AuthConfigInfo` also carries `appleSignInEnabled`). The starter template's `AuthModel` wraps both helpers and renders only the providers `availableProviders` reports.
 {{/lang}}
+
+### Google ID-token sign-in (HTTP)
+
+For a Google ID token the app gets itself (One Tap, Android Credential Manager), two unauthenticated requests sign in. Needs Google enabled and a usable `web` client.
+
+1. `POST /app/{appId}/api/auth/google/start` {{ status: op:POST /app/{appId}/api/auth/google/start }}, no body → `{ attemptId, nonce, clientId, expiresAt }`. Request the ID token from Google with audience `clientId` (the app's `web` client) and nonce `nonce`.
+2. `POST /app/{appId}/api/auth/google/verify` {{ status: op:POST /app/{appId}/api/auth/google/verify }}, `Content-Type: application/json`, body `{ attemptId, idToken }` → `{ token, user: { userId, email, name }, isNewUser, expiresAt }` plus the `rt-{appId}` refresh cookie, as `POST auth/oauth/callback` answers.
+
+| Answer | Meaning |
+|---|---|
+| 400 `Google sign-in is not enabled for this app` | Google off, or no usable `web` client (both requests) |
+| 401 `GOOGLE_SIGN_IN_ATTEMPT_INVALID` | Attempt unknown, expired (10 minutes) or already used; start again |
+| 401 `INVALID_TOKEN` | Token refused; for another client, the message names the expected `clientId` |
+| 403 | A request `Origin` the app's `[cors].allowedOrigins` does not list |
+| 415 | Body not sent as `application/json` |
+| 429 `RATE_LIMITED` | Too many starts or failed verifies from one address; `retryAfter` seconds |
+
+**Watch out when calling verify:**
+
+- An attempt signs in once. A refused token leaves it usable; a sign-in refused after the token checks out (unverified email, invite-only app) spends it.
+- A native app sends no `Origin` header. A browser page's origin must be listed in `[cors].allowedOrigins`.
+
+`primitive google-sign-in-attempts list` {{ status: cli:google-sign-in-attempts list }} lists the app's unexpired attempts (`attemptId`, `createdAt`, `expiresAt`, `usedAt`), newest first; `--limit`, `--cursor` and `--json` page and script it.
 
 ---
 
@@ -645,6 +677,8 @@ const client = await initializeClient({
 ```
 
 `baseUrl` must be a same-origin worker that forwards `/auth/*` and `/oauth/callback` to `/app/:appId/api/auth/*`. When configured, `magicLinkVerify`, `otpVerify`, `handleOAuthCallback`, `logout`, and the OAuth-code static helper all route through the proxy.
+
+The proxy sets the session cookie, so it must answer only the app's own pages. The template's `worker.js` forwards a request only when `Sec-Fetch-Site` is `same-origin` and it is not a navigation (`Sec-Fetch-Mode` not `navigate`, `Sec-Fetch-Dest` not `document`). Without Fetch Metadata it refuses a foreign `Origin`, and forwards a `GET` to `oauth/callback` only with the header `X-Js-Bao-OAuth-Exchange: 1`, which the client sends. Anything else gets `403` and is not forwarded. A hand-written proxy must apply the same rule; keep a copied `worker.js` in step with the template's.
 {{/lang}}
 {{#lang swift}}
 Call `waitForAuthBootstrap()` before checking sign-in state. It restores a usable persisted session or attempts a cookie-based refresh. `storageKeyPrefix` separates stored sessions; `authPersistenceInfo` reports the persistence mode and prefix.

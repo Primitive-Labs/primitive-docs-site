@@ -115,6 +115,18 @@ The result has `status: "completed" | "failed" | "timeout"`. Check status before
 using `output`. A handler failure returns an envelope; a pre-execution refusal
 uses an HTTP error. Use `invocationId` to locate its log.
 
+### Reading a failure
+
+A call that did not complete carries `failure: { kind, code?, message? }` on
+both an invoke result and a run status, so one function reads either:
+
+{{ example: functions/function-failure }}
+
+- `kind` is `failed`, `timeout`, `terminated` or `denied`. A completed call has
+  no `failure`.
+- `code` is a platform code (table below) or the code the handler passed to
+  `fail`. A handler that returns nothing completes with no `output`.
+
 | Option | Use |
 | --- | --- |
 | `rootInput` | REST input; client methods call this `input`. |
@@ -617,7 +629,7 @@ In request mode, `step.do` executes inline, sleeps must fit the request budget,
 and `step.waitForEvent` is unavailable.
 
 Check `status` before reading a result. Failed runs resolve with
-`status: "failed"`; inspect `error.code` and `error.message`.
+`status: "failed"`; inspect `failure.code` and `failure.message`.
 
 Do not build a staleness timeout around a run. One that shows no progress for
 30 minutes is ended with `FUNCTION_STALLED`. The 30 minutes start once the open
@@ -658,7 +670,7 @@ The walk's own run — not a batch's — fails with one of: `USER_WALK_DENIED` (
 
 A start on an app with no user index is refused before any of this: `forEachBatch` itself throws `409 USER_INDEX_NOT_READY`, and no run is created. Build the index with `primitive users index rebuild`, which needs an `admin` step-up (see [Admin access](AGENT_GUIDE_TO_PRIMITIVE_CONFIGURATION.md#admin-access-scopes-step-ups-and-ci-sessions)).
 
-Read progress (`status.walk`: phase, match count, batches done/failed/in-flight/retrying/remaining) and stop it (`terminate`: no new batch starts, in-flight ones finish) through `primitive users walk status|terminate <run-id>` or the admin API's `apps/{appId}/users/walks/{runId}` routes — there is no way to poll or stop a walk from inside a function. Batch starts never count against the batch function's own `ratePerMinute`.
+Read progress (`status.walk`: phase, match count, batches done/failed/in-flight/retrying/remaining; a failed or terminated walk also answers `status.failure` with its `kind`, `code` and `message`) and stop it (`terminate`: no new batch starts, in-flight ones finish) through `primitive users walk status|terminate <run-id>` or the admin API's `apps/{appId}/users/walks/{runId}` routes — there is no way to poll or stop a walk from inside a function. Batch starts never count against the batch function's own `ratePerMinute`.
 
 ### Step discipline
 
@@ -703,15 +715,12 @@ above are it.
 
 ### Run error codes
 
-A failed run carries a **code** beside its message: `run.errorCode` on the run
-row, and `error.code` on the function run status both clients read. It is a
-closed set the platform owns, so you can branch on it rather than matching
-prose — and it has no slot for an outcome your own code expects.
-
-For that, return a typed result instead of throwing — `{ ok: false, code,
-message }`, shaped however the app needs — and read it from `output` like any
-other result. Throwing is for what the handler did not expect: an uncaught
-throw settles the run `FUNCTION_THREW`. Inside `step.do`, throw only when the
+A failed run carries a **code** beside its message in `failure.code`; branch on
+it rather than matching prose. For an outcome your own code expects, call
+`fail(code, message)` — the run reads your code as an invoke does — or return a
+typed result such as `{ ok: false, code, message }` and read it from `output`.
+Throwing is for what the handler did not expect: an uncaught throw settles the
+run `FUNCTION_THREW`. Inside `step.do`, throw only when the
 failure should spend one of the step's retries; a returned failure result is
 never retried.
 
@@ -721,9 +730,9 @@ may have completed some work. Report repeated platform failures.
 
 | Code | What happened | What to do |
 | --- | --- | --- |
-| `FUNCTION_THREW` | Your handler threw. | Read `error.message` and the run's logs (`primitive functions logs <function-id> --run <run-id>`). |
+| `FUNCTION_THREW` | Your handler threw, or called `fail` with a value that is not a code. | Read `failure.message` and the run's logs (`primitive functions logs <function-id> --run <run-id>`). |
 | `FUNCTION_NO_HANDLER` | The entry file exported no callable default. | Export a default function from the file `entry` names. |
-| `FUNCTION_TIMEOUT` | The invocation did not finish inside its budget. | Shorten the work, or run it as a task (`functions start`) where the budget is per slice. |
+| `FUNCTION_TIMEOUT` | The invocation did not finish inside its budget; `failure.kind` is `timeout`. | Shorten the work, or run it as a task (`functions start`) where the budget is per slice. |
 | `FUNCTION_INPUT_INVALID` | The input did not match the declared `inputSchema`. | Fix the caller's input, or the schema. |
 | `FUNCTION_OUTPUT_INVALID` | The output did not match `outputSchema` — on an invoke, a webhook delivery's run or a task run. | Fix the returned value, or the schema. The message names the failing paths. |
 | `OUTPUT_NOT_SERIALIZABLE` | The returned value is not JSON. | Return plain data — no functions, no cycles, no `undefined` where a value is required. |
@@ -733,15 +742,14 @@ may have completed some work. Report repeated platform failures.
 | `FUNCTION_STALLED` | The run showed no progress for 30 minutes past its open step's own `timeout` and retry delay, so the platform ended it. The message names the step. | Give the step's awaits a timeout of their own, or split the step. A step that needs longer sets its own `timeout` in `step.do`. Start a new run with a new `runKey` if the work still needs doing. |
 | `ENGINE_ISOLATE_EVICTED` | The execution environment was reset. | Retry with a new run key and idempotent steps. |
 | `ENGINE_CODE_UPDATED` | A platform update interrupted execution and retries were exhausted. | Retry with a new run key and idempotent steps. |
-| `ENGINE_STORAGE_ERROR` | Task storage failed. After it, later `step.do` calls in the same run may reject at once with the same message, without running their bodies. A step whose body never ran wrote nothing and is safe to retry; when it is the task runtime's own storage that failed, the platform keeps the run open for the runtime to resume. | If the run ends `failed`, retry with a new run key and idempotent steps. |
+| `ENGINE_STORAGE_ERROR` | Storage failed under the run. When a database your step called failed, that step fails and retries under its own `retries`. When the task runtime's own storage failed, the run stays `running` and resumes, as in [What resets a running task](#what-resets-a-running-task): a step whose body never ran wrote nothing and is safe to retry; a body that ran may have written before the reset. | Keep step bodies idempotent. If the run ends `failed`, retry with a new run key. |
 | `ENGINE_INTERNAL_ERROR` | The task runtime reported an internal error. | Retry with a new run key and idempotent steps. |
 | `ENGINE_SLICE_DEADLINE` | A platform call was refused because the slice's token deadline had passed. | The slice outlived its token. Look for a step that runs longer than the slice ceiling and split it. |
 | `ENGINE_INSTANCE_LOST` | The engine no longer reports the instance, and nothing recorded how the run ended. | `primitive functions logs <function-id> --run <run-id>` shows what the platform did record. Start a new run with a new `runKey` if the work still needs doing. |
 | `ENGINE_START_FAILED` | The task runtime could not begin the run, so no step ran. The start answered `500` `INSTANCE_CREATE_FAILED`. | Start the run again with a new `runKey`. |
 
-An engine failure's `errorMessage` is the **engine's own text**, not a
-code-leading sentence: for these the code is on `error.code` and
-`run.errorCode`, never in the message's prefix.
+An engine failure's `failure.message` is the **engine's own text**, not a
+code-leading sentence: for these the code is only in `failure.code`.
 
 An attempt whose engine died before the platform could write its
 invocation record leaves no record at all — the writer died with it. For such
@@ -784,9 +792,17 @@ The one-shot calls stay available as `ctx.api.locks.tryAcquire` / `renew` / `rel
 A running task keeps the function version it started with. Pushing or
 activating another version does not change that run.
 
-The platform can interrupt a task during maintenance or a runtime reset.
-It resumes the handler from the beginning, reusing completed step results.
-The interrupted step may run again and consume another retry attempt.
+The platform can interrupt a task during maintenance, a runtime reset or a
+failure of the task runtime's storage. It resumes the handler from the
+beginning, reusing completed step results. The interrupted step runs again as
+its next attempt, charged to its `retries`; with no attempt left it rejects on
+the resumed run, and your `catch` runs as it does for any failed step.
+
+Until the run resumes, the interrupted step rejects with the reset's message
+(`ENGINE_STORAGE_ERROR` for a storage failure), and every later `step.do`
+rejects at once without running its body. So a failure step in a `catch`
+writes nothing on that pass; it runs, and can write, when the resumed run
+reaches it.
 
 Make step bodies idempotent, and return values from steps instead of assigning
 them to outer variables. Cleanup in a `catch` must also be safe to repeat:
@@ -1167,24 +1183,26 @@ The handle's contract:
 
 - **App authority.** Any database in the app, synced or sync-off, whoever holds it. No grant, no capability. Check the caller in `authorize` when the caller chose the database (see [Checking a user's access](#checking-a-user-s-access)).
 - **Typed from `db3-types/`.** `config push` (or `primitive functions codegen`) types the `Db3` namespace of `functions/primitive.d.ts`; the type argument accepts only declared types, `.model()` only that type's models, and rows come back typed with `id: string` and the type's timestamps as required numbers on the models it stamps (writes leave them out). A write's `data` takes `null` on any field the model leaves optional (`patch(id, { data: { note: null } })`), with no cast: it stores `null` and does not remove the field; on a string set it empties the set. A required field refuses `null`. The type argument is compile-time only; the server enforces the database's actual type (`DB3_MODEL_NOT_DECLARED`).
-- **Helpers over any model.** A helper that pages any model takes the handle as `Db3ModelHandle<T>` (exported by `primitive-functions`), and `T` follows the model passed: `async function readAllRows<T>(model: Db3ModelHandle<T>, filter: Record<string, unknown>): Promise<T[]>`, looping `model.query({ filter, cursor })` on `hasMore`. A helper generic over the model name is written with the types `primitive-functions` exports keyed by the database type: `Db3TypeModelName<"orders">` bounds `M`, `Db3TypeRow<"orders", M>` is a row, `Db3TypeFilter<"orders", M>` and `Db3TypeSort<"orders", M>` type a filter and sort the caller passes, and `Db3TypeBatchOp<"orders", M>` is one `batch` write (any model's when `M` is left out), its `data` checked against the model its `model` names: `async function readAll<M extends Db3TypeModelName<"orders">>(ctx: FunctionContext, id: string, model: M, filter: Db3TypeFilter<"orders", M>): Promise<Array<Db3TypeRow<"orders", M>>>` loops `ctx.db3(id, "orders").model(model).query({ filter, sort: { id: 1 }, cursor })`, and a chunked writer takes `ops: Array<Db3TypeBatchOp<"orders">>` and calls `ctx.db3(id, "orders").batch(ops.slice(at, at + 100))`. At the call site the rows and the filter are the named model's. Gotcha: a literal filter or sort inside the helper is checked against every model `M` may be, so a field another candidate types differently is a mismatch (take the filter as a `Db3TypeFilter` parameter instead), and a literal `upsertOn` there is refused (pass a `string`). `Db3TypeBatchOp<"orders", M>` with `M` a type parameter is refused by the database handle's `batch` (`ctx.db3(id, "orders").batch(ops)`): build the op with a literal model name, take already-built ops as a parameter typed `Db3TypeBatchOp<"orders">` with no model parameter, or pass the `M`-typed ops to `.model(model).batch(ops)` instead.
+- **Helpers over any model.** A helper that pages any model takes the handle as `Db3ModelHandle<T>` (exported by `primitive-functions`), and `T` follows the model passed: `async function readAllRows<T>(model: Db3ModelHandle<T>, filter: Record<string, unknown>): Promise<T[]>`, looping `model.query({ filter, cursor })` on `hasMore`. A helper generic over the model name is written with the types `primitive-functions` exports keyed by the database type: `Db3TypeModelName<"orders">` bounds `M`, `Db3TypeRow<"orders", M>` is a row, `Db3TypeFilter<"orders", M>` and `Db3TypeSort<"orders", M>` type a filter and sort the caller passes, `Db3TypeBatchOp<"orders", M>` is one `batch` write (any model's when `M` is left out), its `data` checked against the model its `model` names, and `Db3TypeBatchReadOp<"orders", M>` is one `batchRead` or `batch` read, its filter and sort checked likewise: `async function readAll<M extends Db3TypeModelName<"orders">>(ctx: FunctionContext, id: string, model: M, filter: Db3TypeFilter<"orders", M>): Promise<Array<Db3TypeRow<"orders", M>>>` loops `ctx.db3(id, "orders").model(model).query({ filter, sort: { id: 1 }, cursor })`, and a chunked writer takes `ops: Array<Db3TypeBatchOp<"orders">>` and calls `ctx.db3(id, "orders").batch(ops.slice(at, at + 100))`. At the call site the rows and the filter are the named model's. Gotcha: a literal filter or sort inside the helper is checked against every model `M` may be, so a field another candidate types differently is a mismatch (take the filter as a `Db3TypeFilter` parameter instead), and a literal `upsertOn` there is refused (pass a `string`). `Db3TypeBatchOp<"orders", M>` with `M` a type parameter is refused by the database handle's `batch` (`ctx.db3(id, "orders").batch(ops)`): build the op with a literal model name, take already-built ops as a parameter typed `Db3TypeBatchOp<"orders">` with no model parameter, or pass the `M`-typed ops to `.model(model).batch(ops)` instead.
 - **Untyped and as a member.** `ctx.db3(id)` with no type opens a database created without one (`.model("<key>")` over untyped rows); `ctx.db3(id, type, { asUser: userId })` judges every call by that member's grant instead of the app's authority (a sync-off database refuses them; naming anyone but the caller needs `users:actAsAny`).
-- **Verbs:** `get`, `query`, `count`, `aggregate`, `save`, `patch`, `delete`, `increment`, `batch`, `batchRead`, `deleteWhere`, `patchWhere`. `deleteWhere({ filter, limit?, cursor?, requestId? })` and `patchWhere({ filter, data, ... })` change up to 1,000 records matching a filter per call as one write, answering `{ changed, hasMore, nextCursor?, cutBy?, lsn }`; loop passing `nextCursor` back as `cursor` until `hasMore` is false ([Databases guide](AGENT_GUIDE_TO_PRIMITIVE_DATABASES.md#changing-every-record-that-matches-a-filter)). `ctx.db3(id, type).batch([...])` spans models, each op naming its `model`, and may carry reads among its writes; `batchRead([...])` answers several reads from one state of the database. Each result of `batchRead`, and of a batch's `reads` (in op order, writes skipped), is typed by the read at its position: after `if (r.ok)` a `query` read's `items` are that model's rows, a `count` read has `count`, an `aggregate` read `result`. Read rows without a cast; a field the model doesn't declare, or a cast to an unrelated row type, fails the push typecheck.
+- **Verbs:** `get`, `query`, `count`, `aggregate`, `save`, `patch`, `delete`, `increment`, `batch`, `batchRead`, `deleteWhere`, `patchWhere`. `deleteWhere({ filter, limit?, cursor?, requestId? })` and `patchWhere({ filter, data, ... })` change up to 1,000 records matching a filter per call as one write, answering `{ changed, hasMore, nextCursor?, cutBy?, lsn }`; loop passing `nextCursor` back as `cursor` until `hasMore` is false ([Databases guide](AGENT_GUIDE_TO_PRIMITIVE_DATABASES.md#changing-every-record-that-matches-a-filter)). `ctx.db3(id, type).batch([...])` spans models, each op naming its `model`, and may carry reads among its writes; `batchRead([...])` answers several reads from one state of the database. To read or write several databases in one request, build each one's request with `batchRequest` / `batchReadRequest` (same arguments as `batch` / `batchRead`; nothing is sent) and pass up to 10, each on a different database, to `ctx.db3.parallel([...])`: one `{ status, ok, body }` per request, in order, typed by its handle ([Databases guide](AGENT_GUIDE_TO_PRIMITIVE_DATABASES.md#several-databases-in-one-call)). Each result of `batchRead`, and of a batch's `reads` (in op order, writes skipped), is typed by the read at its position: after `if (r.ok)` a `query` read's `items` are that model's rows, a `count` read has `count`, an `aggregate` read `result`. Read rows without a cast; a field the model doesn't declare, or a cast to an unrelated row type, fails the push typecheck.
+- **Only some fields.** `query({ projection: { title: 1, status: 1 } })` answers rows of `id`, `type`, `title` and `status`, typed to them; `{ notes: 0 }` answers every field but `notes`. A field the model doesn't declare, a mix of `1` and `0`, or `id: 0` fails the push typecheck, and reading a field the projection left out does too. In a literal `batchRead`/`batch` list each `query` read takes its own `projection`, checked against its own model and narrowing its result; a `count`, `aggregate` or write op takes none. A projection whose keys aren't known at compile time (a `Db3Projection` variable, a list that isn't a literal) types rows with `id` and every other field optional. `auth.db3(id, type).model(m).query()` in `authorize` takes it too. Gotcha: a projected page can hold more records than a whole-record page (the 8 MiB page limit counts answered rows), so loop on `hasMore` rather than comparing page sizes.
 - **Refusals reject:** `DB3_NOT_FOUND` (404, `db3Id` names no database in the app, or one that was deleted — `get` on a missing record answers `null` instead), `DB3_CONDITION_NOT_MET` (409, a failed `condition`; the condition is judged first, so a `patch` or `delete` with a `condition` on a missing record is this 409, with `details.current.row` `null`), `DB3_RECORD_NOT_FOUND` (404, a `patch` without a `condition` on a missing record, or an `increment` on a missing record with or without one; nothing is created), `DB3_TRIGGER_REFUSED` (409, a type rule's `refuse`; its code in `details.reason`), `DB3_MODEL_NOT_DECLARED` (400, a model the type does not declare). A `delete` of a missing record without a `condition` is a no-op, not a refusal. Two refusals answer 409, so branch on `code`, never on status.
 - **Retries:** a write that timed out may have applied; resend it with the same `requestId` and it applies once.
 - **Paging:** `query` answers 100 records when `limit` is omitted and takes a `limit` up to 10,000 (larger is refused, never clamped); a page stops before 8 MiB of records. Loop on `hasMore`, passing `nextCursor` back as `cursor` with the same `sort`.
 - **Includes:** `include` nests up to 3 levels; a `hasMany` include reads at most 1,000 related records per request (`DB3_PAGE_TOO_LARGE` past either budget).
-- **Typed filters and sorts.** The `ctx.db3(id, "<type>").model("<Model>")` handle types the filter and sort of `query`, `count` and `aggregate` (`options.filter`, `options.sort.direction`) from the model's declared fields. In this release a mismatch through the handle (`$startsWith` on a number) is a `config push` warning and the function still ships; a later release refuses it. `save`'s `upsertOn` and a batch `upsert`'s `constraint` are checked the same way: a literal must be one of the model's unique fields or named unique constraints; a `string` variable is not checked. Each model also gets `Db3.<Model>Filter`, `Db3.<Model>Sort` and `Db3.<Model>Unique` (those names) in `functions/primitive.d.ts`; a value annotated with them (`const filter: Db3.OrdersFilter = { total: { $gte: 10 } }`) is refused by the typecheck now. To make the handle's mismatches errors now, add `functions/db3-strict.d.ts` holding `export {};` and then `declare module "primitive-functions" { interface Db3FilterTyping { enforced: true } }`. A declared field's value follows its kind (a string for `string`, `id` and an enum, a `Date` or date string for `date`, any scalar for `stringset` and `vector`, `null` for all); at most one of `$startsWith`, `$endsWith`, `$containsText` per field; `$and`/`$or` nest, `$search`/`$near` are top-level; a sort takes `1` or `-1`. Null and unset matching: [Databases guide](AGENT_GUIDE_TO_PRIMITIVE_DATABASES.md#records). Gotchas: a field the model doesn't declare is open, so a misspelled field name is not refused; a filter variable typed `Record<string, unknown>` is not checked, so type it `Db3.<Model>Filter`; the opt-in file must start with `export {};`, or it replaces the `primitive-functions` module and every function importing it fails to push. `--no-typecheck` skips the warning check too.
+- **Typed filters and sorts.** The `ctx.db3(id, "<type>").model("<Model>")` handle types the filter and sort of `query`, `count` and `aggregate` (`options.filter`, `options.sort.direction`) from the model's declared fields. Each read of `ctx.db3(id, "<type>").batchRead([...])` or `.batch([...])` is checked the same way against the model it names (a `query`/`count` read's `filter` and `sort`, an `aggregate` read's `options.filter`); type a reads list built elsewhere `Array<Db3TypeBatchReadOp<"<type>">>` to have it checked where it is written. In this release a mismatch through the handle (`$startsWith` on a number) is a `config push` warning and the function still ships; a later release refuses it. `save`'s `upsertOn` and a batch `upsert`'s `constraint` are checked the same way: a literal must be one of the model's unique fields or named unique constraints; a `string` variable is not checked. Each model also gets `Db3.<Model>Filter`, `Db3.<Model>Sort` and `Db3.<Model>Unique` (those names) in `functions/primitive.d.ts`; a value annotated with them (`const filter: Db3.OrdersFilter = { total: { $gte: 10 } }`) is refused by the typecheck now. To make the handle's mismatches errors now, add `functions/db3-strict.d.ts` holding `export {};` and then `declare module "primitive-functions" { interface Db3FilterTyping { enforced: true } }`. A declared field takes the operators and values the web and Swift clients take for its kind (table below): a string for `string`, `id` and an enum, a date string for `date` (`.toISOString()`, never a `Date`), `null` for those kinds; a `stringset` takes no value (`$contains`/`$all` match members, `null` an absent set) and a `vector` only `$exists`; at most one of `$startsWith`, `$endsWith`, `$containsText` per field; `$and`/`$or` nest, `$search`/`$near` are top-level; a sort takes `1` or `-1`. Null and unset matching: [Databases guide](AGENT_GUIDE_TO_PRIMITIVE_DATABASES.md#records). Gotchas: a field the model doesn't declare is open, so a misspelled field name is not refused; a filter variable typed `Record<string, unknown>` is not checked, so type it `Db3.<Model>Filter`; the opt-in file must start with `export {};`, or it replaces the `primitive-functions` module and every function importing it fails to push. `--no-typecheck` skips the warning check too.
 
 | Kind | Operators |
 |---|---|
-| `string` | `$eq`, `$ne`, `$in`, `$nin`, `$exists`, `$gt`, `$gte`, `$lt`, `$lte`, `$startsWith`, `$endsWith`, `$containsText`, `$all`, `$size` |
-| `number` | `$eq`, `$ne`, `$in`, `$nin`, `$exists`, `$gt`, `$gte`, `$lt`, `$lte`, `$all`, `$size` |
-| `boolean` | `$eq`, `$ne`, `$in`, `$nin`, `$exists`, `$all`, `$size` |
-| `date` | `$eq`, `$ne`, `$in`, `$nin`, `$exists`, `$gt`, `$gte`, `$lt`, `$lte`, `$all`, `$size` |
-| `id` | `$eq`, `$ne`, `$in`, `$nin`, `$exists`, `$gt`, `$gte`, `$lt`, `$lte`, `$all`, `$size` |
-| `stringset` | `$eq`, `$ne`, `$in`, `$nin`, `$exists`, `$startsWith`, `$endsWith`, `$containsText`, `$contains`, `$all`, `$size` |
-| `vector` | `$eq`, `$ne`, `$in`, `$nin`, `$exists`, `$all`, `$size` |
+| `string` | `$eq`, `$ne`, `$in`, `$nin`, `$exists`, `$gt`, `$gte`, `$lt`, `$lte`, `$startsWith`, `$endsWith`, `$containsText` |
+| `number` | `$eq`, `$ne`, `$in`, `$nin`, `$exists`, `$gt`, `$gte`, `$lt`, `$lte` |
+| `boolean` | `$eq`, `$ne`, `$in`, `$nin`, `$exists` |
+| `date` | `$eq`, `$ne`, `$in`, `$nin`, `$exists`, `$gt`, `$gte`, `$lt`, `$lte` |
+| `id` | `$eq`, `$ne`, `$in`, `$nin`, `$exists`, `$gt`, `$gte`, `$lt`, `$lte` |
+| `stringset` | `$exists`, `$startsWith`, `$endsWith`, `$containsText`, `$contains`, `$all`, `$size` |
+| `vector` | `$exists` |
+| `geo` | `$exists`, `$geoWithin` |
 
 Every operation's options and server-function examples are in the [Databases guide](AGENT_GUIDE_TO_PRIMITIVE_DATABASES.md#records). Creating a database, transferring it, and switching its sync or app access go through `ctx.api.db3` with the `db3:*` capabilities — see [Access](AGENT_GUIDE_TO_PRIMITIVE_DATABASES.md#access).
 
@@ -1207,7 +1225,7 @@ if (!result.done) return { pending: result.sessionId }; // read loadStatus(sessi
 Gotchas:
 
 - **The wait is bounded by the invocation.** It ends 1,000 ms before the request deadline (default timeout 5 s) or the task slice's, and answers `done: false` with the `sessionId` instead of timing out. Return the id and poll `loadStatus` from a later call, raise `timeoutMs`, or run a large load as a task.
-- **One load per database at a time.** `load` while another load on the database is open or applying rejects with `DOCUMENT_INGEST_ACTIVE` (409). An invocation the platform ends while it is still sending rows leaves its load open until it expires, refusing other loads until then.
+- **One load per database at a time** ([Databases guide](AGENT_GUIDE_TO_PRIMITIVE_DATABASES.md#bulk-loading)). `load` while another load on the database is open or applying rejects with `DOCUMENT_INGEST_ACTIVE` (409). An invocation the platform ends while it is still sending rows leaves its load open until it expires, refusing other loads until then.
 - **`DB3_LOAD_INVALID` rejects before any request:** a record named twice, an id that is empty or carries a tab, newline or carriage return, a model name outside letters, digits and `_`, a patch that is not an object or holds a non-finite number, rows past a load's limits, `waitMs` out of range, and any of the three methods on a handle opened with `asUser` (a load runs on the app's authority). Branch on `error.code`.
 - **Rows the database refuses** (a type mismatch, a unique-key collision, a delete carrying a field) are skipped and counted in `refusedRows`; the load still completes.
 

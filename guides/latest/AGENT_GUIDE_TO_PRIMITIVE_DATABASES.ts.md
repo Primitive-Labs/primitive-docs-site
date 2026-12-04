@@ -84,6 +84,8 @@ A model needs no `id` field; every record gets one, minted on create.
   await task.delete();
 ```
 
+**Tags.** A database carries at most 10 tags, each 1 to 48 characters, every one of `A-Z`, `a-z`, `0-9`, `_` and `-` (no spaces), taken exactly as given. `client.db3.create`, `getOrCreateWithAlias`, `ctx.api.db3.addTag` and `primitive db3 tags add` refuse any other tag before anything is created or sent: `INVALID_ARGUMENT` on the clients, `400 INVALID_TAG` from the server. `ctx.api.db3.removeTag` and `primitive db3 tags remove` take any tag the database carries.
+
 ## Types
 
 A type is the schema for every database of that type, every client, and every function. `primitive config create db3-type <name>` scaffolds one; `primitive config fields db3-type` lists the top-level keys. Pushing and deleting types is for app admins and owners, and a type takes no rule set: push refuses a type file with a `ruleSetName` or `ruleSetId` line, and `PUT db3-types/{name}` refuses a `ruleSetId` with `DB3_TYPE_RULE_SET_UNSUPPORTED`. Delete the line, or run `primitive config pull`, which rewrites the file without it.
@@ -100,7 +102,7 @@ A type is the schema for every database of that type, every client, and every fu
 | `[models.<key>.relationships.<rel>]` | `type` = `refersTo` \| `hasMany` (`model`, `related_id_field`, optional `order_by_field`, `order_direction`) or `hasManyThrough` (`model`, `join_model`, `join_model_local_field`, `join_model_related_field`) |
 | `[triggers.<key>] triggers = [...]` | `{ on = "create"\|"update"\|"save", when = "<CEL>", set = { field = "<CEL>" } }` or `refuse = { code = "…", message = "…" }` |
 
-**Defaults.** A `default` is written on create. A scalar field with a literal default (not a string set, not a generator such as `"$now"`, not a string starting with `$`) reads the default whenever the stored value is missing, `null` or of another kind (judged as stored: `"5"` in a number field, `1` in a boolean field) on every read: the generated web and iOS models, `ctx.db3` and the record routes, a database filling from the type revision it holds. It is typed non-optional there (web model, iOS model, the function `Db3` row and the row projection an `outputSchema` ref inlines); a create may omit it, and a typed write of `null` to it does not compile. In a document with Yjs state a stored `0` or `1` in a boolean field still reads `false` or `true`. A database record without a string set reads the set's default. The read stores nothing: a saved `null` stays `null`, a change trigger's payload and socket sync carry the stored row, and a read that selects fields (an include's `projection`) fills only those. Filters, sorts, counts, aggregates and cursors compare stored values: `{ completed: false }` misses a record stored without `completed`; add `{ completed: { $exists: false } }` under `$or`. An `include` relates records by stored keys, never by a filled default. A page of a typed database is measured with its defaults filled, so it can end earlier.
+**Defaults.** A `default` is written on create. A scalar field with a literal default (not a string set, not a generator such as `"$now"`, not a string starting with `$`) reads the default whenever the stored value is missing, `null` or of another kind (judged as stored: `"5"` in a number field, `1` in a boolean field) on every read: the generated web and iOS models, `ctx.db3` and the record routes, a database filling from the type revision it holds. It is typed non-optional there (web model, iOS model, the function `Db3` row and the row projection an `outputSchema` ref inlines); a create may omit it, and a typed write of `null` to it does not compile. In a document with Yjs state a stored `0` or `1` in a boolean field still reads `false` or `true`. A database record without a string set reads the set's default. The read stores nothing: a saved `null` stays `null`, a change trigger's payload and socket sync carry the stored row, and a read that selects fields (a query's or an include's `projection`) fills only those and never adds back a field it leaves out. Filters, sorts, counts, aggregates and cursors compare stored values: `{ completed: false }` misses a record stored without `completed`; add `{ completed: { $exists: false } }` under `$or`. An `include` relates records by stored keys, never by a filled default. A page of a typed database is measured with its defaults filled, so it can end earlier.
 
 Trigger and `autoPopulatedFields` expressions see `user.userId`, `user.writer`, `record.*`, `database.id`, `now()` and `lookup()`. A rule never writes `id`. `user.writer` is `"user"` (a member's device or API call, or a function acting `asUser`), `"function"` (a server function someone invoked; `user.userId` is that member) or `"system"` (cron, webhook, database change, `--as system`; `user.userId` is `sys:<appId>`). Keep members off a model only your functions write with `{ on = "save", when = "user.writer == 'user'", refuse = { code = "PIPELINE_ONLY" } }`. It stops saves and batches, not a bulk load by anyone with write access: a guard against app mistakes, not an access boundary (for that, a sync-off database only functions write). A `refuse` reaches the writer as `DB3_TRIGGER_REFUSED` with your code in `error.details.reason`; values a rule set come back as `appliedFields` (server calls) and sync to devices with the record. Reading a field the record lacks is an error, not `false`: a refusing trigger whose `when` errors refuses the write with reason `TRIGGER_EVALUATION_FAILED`, and a `set` trigger's is skipped, so guard optional fields (`has(record.status) && record.status == 'blocked'`). `has()` takes a path that starts at a name; for a looked-up record's field write `lookup('m', record.ref).?field.hasValue()`. Push refuses an expression that can never be evaluated, naming the trigger and the failing term.
 
@@ -245,6 +247,15 @@ const { count } = await tasks.count({ filter: { completed: false } });
 
 Operators: `$eq $ne $gt $gte $lt $lte $in $nin $exists`, text `$startsWith $endsWith $containsText`, string sets `$contains $all $size`, and `$and $or`. Values compare as stored (`{ n: 5 }` never matches `"5"`). `{ field: null }` matches unset and stored-null; `$exists: false` only never-written; `$ne`/`$nin` also match unset/null; `{ field: { $eq: null } }` matches nothing. Sorting puts unset and null together — first ascending, last descending. A field can't go back to never-written once a write names it: assigning `undefined` (or `null`) stores `null`, with no operation that removes the key again; clearing a field means writing `null` to it, after which `$exists: false` stops matching but `{ field: null }` still does.
 
+**Only some fields.** `projection` answers the listed fields plus `id` and `type` (`{ title: 1, priority: 1 }`), or every field but the listed ones (`{ notes: 0 }`); never mix `1` and `0`, and never `id: 0`. A listed field a record doesn't hold is absent from its row. `filter`, `sort` and `include` may name fields it leaves out.
+
+```ts
+const page = await tasks.query({ filter: { completed: false }, projection: { title: 1, priority: 1 } });
+// page.items: { id, title, priority }[] — page.items[0].notes fails the push typecheck
+```
+
+In a function the keys are checked against the model and the rows typed to them; in a literal `batchRead`/`batch` list each `query` read's projection is checked against its own model and narrows its result. A projection whose keys aren't known at compile time (a `Db3Projection` variable, or a list that isn't a literal) gives rows with `id` and every other field optional. Same option on `client.db3.records(id).query<Row, { title: 1 }>(model, { projection })`, Swift `.query(model:…, projection: ["title": 1])` in `batchRead`/`batch`, and `primitive db3 records query … --projection '<json>'`. A projected page can hold more records than a whole-record page (the 8 MiB page limit counts answered rows), so its `hasMore` and cursors can differ; paging to the end visits the same records in the same order.
+
 ### Aggregations
 
 `aggregate` returns one row per group: the group's values under `group`, each operation's result beside it as `count` or `<type>_<field>`. Operations: `count`, `sum`, `avg`, `min`, `max`.
@@ -365,7 +376,8 @@ Vectors: a device writes numbers and reads them decoded; `null` clears. A stored
 A model's vector field takes `number[]` or `Float32Array` and reads as `Float32Array`. `encodeVector`, `decodeVector` and `vectorBytes` are exported by the client too.
 
 
-Batches: `BaseModel.withTransaction(async () => { … })` applies the saves the callback made as one unit per database (the room applies it whole or refuses it whole); `{ atomic: false }` lets each stand alone. "Whole" describes that unit, not the callback: if the callback throws, the saves it already made are not undone — they still land together, and the error rethrows after.
+Batches: `BaseModel.withTransaction(async () => { … })` applies the saves the callback made as one unit per database (the room applies it whole or refuses it whole); `{ atomic: false }` lets each stand alone. "Whole" describes that unit, not the callback: if the callback throws, the saves it already made are not undone — they still land together, and the error rethrows after. A call resolves once its unit is written on the device (also offline); a later refusal by the room arrives on `db3:write-refused`. Calls without `isolated` running at the same time on one client, and saves made elsewhere meanwhile, share one unit.
+
 
 ```typescript
   await BaseModel.withTransaction(async () => {
@@ -380,6 +392,30 @@ Batches: `BaseModel.withTransaction(async () => { … })` applies the saves the 
     await new Task({ title: "Optional" }).save({ db3: db3Id });
   }, { atomic: false });
 ```
+
+Parallel transactions: `withTransaction(async (tx) => { … }, { isolated: true })` gives each call a unit of its own, applied or refused independently of other calls. Only writes naming it are in it: `save`, `delete` and `increment` take `transaction: tx` (a delete joins even for a record the call never wrote), and a nested `withTransaction(cb, { transaction: tx })` joins it. `transaction: null` makes a write stand alone, even while another call is open; left out, the write joins a non-isolated call if one is open.
+
+
+```typescript
+  await Promise.all(
+    tasks.map((task) =>
+      BaseModel.withTransaction(
+        async (tx) => {
+          task.completed = true;
+          await task.save({ transaction: tx });
+          await new Task({ title: `Review ${task.title}` }).save({ db3: db3Id, transaction: tx });
+        },
+        { isolated: true }
+      )
+    )
+  );
+```
+
+Watch out with isolated calls:
+- A db3 write with no `transaction` while an isolated call is open lands on its own, outside the call, and warns once per call site (at the default log level). Pass `transaction: tx`, or `transaction: null` to mean it.
+- An isolated call never saves automatically: a field set and not saved with `transaction: tx` is not written.
+- A non-isolated call open beside it auto-saves records changed meanwhile, which can take a change an isolated callback set and has not saved yet (it warns, naming the record). Save each change with `transaction: tx` right after setting it, with no `await` between.
+- A write naming a transaction whose callback has ended throws `TransactionEndedError`.
 
 Server function writes:
 
@@ -426,7 +462,7 @@ Batch writes: `create`, `patch`, `delete`, `upsert` (`constraint`: a `unique` fi
 
 Server function: `await ctx.db3(id, "workspace").batchRead([{ model: "tasks", action: "count" }, ...])`, or `.model("tasks").batchRead([{ action: "count" }])`. Each result is typed by the read at its position: after `if (r.ok)`, a `query` read's `items` are that model's rows (as `model(m).query()` types them), a `count` read has `count`, an `aggregate` read `result`; a mixed `batch`'s `reads` likewise, in op order, writes skipped. No cast is needed, and a field the model doesn't declare, or a cast to an unrelated row type, fails the push typecheck. CLI: `primitive db3 records batch-read <db3-id> --data-file reads.json` (one line per result; `--partial`, `--json`).
 
-- Up to 100 reads; no read may use another's result.
+- Up to 100 reads; no read may use another's result. A `query` read takes `projection` as `query` does.
 - The whole answer is at most 8 MiB: a page that would pass it ends early with `hasMore`; a read that still can't fit (a first record, a page with `include`, aggregate rows) is refused `DB3_PAGE_TOO_LARGE` with `details.index`.
 - By default the first refused read refuses the request (its code, `details.index`, `details.model`); with `atomic: false` it is answered `{ ok: false, code, status, error }` in its place.
 - A batch of reads needs read access; a batch with writes needs write access even if it carries only reads (`records/batch` is refused 403 to a reader).
@@ -445,7 +481,7 @@ Server function: `await ctx.db3(id, "workspace").batchRead([{ model: "tasks", ac
   for (const { status, body } of results) if (status >= 400) console.warn(body);
 ```
 
-Server function: `await ctx.api.db3.parallel({ body: { requests: [{ db3Id, route: "batch-read", body: { operations } }, ...] } })`. CLI: `primitive db3 records parallel --file requests.json` (exits 1 when any request answered 400 or more; `--json`).
+Server function: each handle builds its request, `ctx.db3.parallel` sends them: `const { results: [a, b] } = await ctx.db3.parallel([ctx.db3(id1, "projects").batchReadRequest([...]), ctx.db3(id2, "team").batchRequest([...], { requestId })])`. `batchRequest` / `batchReadRequest` take what `batch` / `batchRead` take and send nothing; each result is `{ status, ok, body }`, and after `if (r.ok)` its `body` is typed as that handle's `batch` / `batchRead` answer (else the error envelope). Requests from handles with different `asUser` reject `DB3_PARALLEL_INVALID` before sending. `ctx.api.db3.parallel({ body: { requests } })` is the untyped form. CLI: `primitive db3 records parallel --file requests.json` (exits 1 when any request answered 400 or more; `--json`).
 
 - Each request is `{ db3Id, route: "batch" | "batch-read", body }`, `body` exactly that call's body. The answer is `results: [{ status, body }]` in request order; a refused request is answered in its place, never thrown.
 - The call itself is refused 400 only for its shape: `DB3_PARALLEL_INVALID` (no requests, more than 10, a bad item, `details.index`) and `DB3_PARALLEL_DUPLICATE_DB3` (a database named twice, `details.indexes`); nothing runs.
@@ -507,6 +543,8 @@ Gotchas:
 
 Use a bulk load — not saves or `batch()` — for imports, reference datasets, and any change of thousands of records or more than 1 MiB: one session uploads every row and they apply together.
 
+One load per database at a time, from any client, the CLI or a function: opening a load while another is uploading, committed or applying is refused 409 `DOCUMENT_INGEST_ACTIVE` (with that load's `sessionId`). A load left open blocks the next until it is aborted (`primitive db3 ingests abort`) or its upload window expires.
+
 ```typescript
   // rows: [{ model: "securities", id: "AAPL", patch: { name: "Apple Inc.", exchange: "NASDAQ" } }, …]
   const chunks = await client.db3.ingests.buildChunks(rows);
@@ -545,7 +583,7 @@ To move a database: `primitive db3 export <db3-id> --output <dir>`, then `primit
 
 ### From the CLI
 
-For inspecting or fixing data by hand (admin login), not app code: `primitive db3 records query|count|aggregate|save|patch|delete|increment <db3-id> <model> …`, `primitive db3 records batch <db3-id> --data-file <file>` (at most 1,000 operations per call, atomic: `create` with an optional `id`, `patch`, `increment`, `delete`, `upsert`, each with an optional `condition`, and reads; a larger file is refused before sending — use `primitive db3 ingest`), `primitive db3 records batch-read <db3-id> --data-file <file>`, `primitive db3 schema <db3-id>`, `primitive db3 inspect <db3-id>`.
+For inspecting or fixing data by hand (admin login), not app code: `primitive db3 records query|count|aggregate|save|patch|delete|increment <db3-id> <model> …` (`query` takes `--filter`, `--sort`, `--limit`, `--cursor`, `--include` and `--projection`, each JSON but the limit and cursor), `primitive db3 records batch <db3-id> --data-file <file>` (at most 1,000 operations per call, atomic: `create` with an optional `id`, `patch`, `increment`, `delete`, `upsert`, each with an optional `condition`, and reads; a larger file is refused before sending — use `primitive db3 ingest`), `primitive db3 records batch-read <db3-id> --data-file <file>`, `primitive db3 schema <db3-id>`, `primitive db3 inspect <db3-id>`.
 
 ### Indexes
 
@@ -889,7 +927,7 @@ Watch out when setting up web storage:
 
 Every generated model has `subscribe(callback)` → unsubscribe function; it fires on local and remote changes. Re-run the query in the callback.
 
-In the Vue template, `useJsBaoDataLoader` (imported from `@/composables/useJsBaoDataLoader`) wraps this: it re-runs `loadData` when the subscribed models change, and returns `data`, `isLoading` and `error`. `data` is `null` from a query change, or `ready` turning false, until the next load lands. A change made while `pauseUpdates` is true reloads once when the pause ends.
+In the Vue template, `useJsBaoDataLoader` (imported from `@/composables/useJsBaoDataLoader`) wraps this: it re-runs `loadData` when the subscribed models change, and returns `data`, `isLoading` and `error`. A change during a load lets that load land, then runs one more load. `data` is `null` from a query change, or `ready` turning false, until the next load lands. A change made while `pauseUpdates` is true reloads once when the pause ends. It also runs in a Pinia store or `effectScope`, and unsubscribes when that scope is disposed.
 
 ```typescript
   const { data: tasks, showSkeleton } = useJsBaoDataLoader<Task[]>({
@@ -1102,10 +1140,34 @@ A collection is a set of databases shared together: its members reach every data
   });
 ```
 
+`collections.listDb3` lists the databases in a collection, each with the caller's `permission`, `addedAt` and `addedBy`; databases the caller can't open are left out. A page can be short while `hasMore` is true, so follow `nextCursor` until it is false. A caller who can't see the collection gets 404.
+
+```typescript
+  const databases: CollectionDb3Info[] = [];
+  let page = await client.collections.listDb3(collectionId);
+  for (;;) {
+    databases.push(...page.items); // each with your `permission`, `addedAt` and `addedBy`
+    if (!page.hasMore) break;
+    page = await client.collections.listDb3(collectionId, { cursor: page.nextCursor });
+  }
+```
+
 ```typescript
   const { items: members } = await client.collections.listMembers(collectionId);
 
   const pending = await client.collections.listPendingInvitations(collectionId);
+```
+
+Which collections a database is in: a member sees the ones they belong to, an app owner or admin every one. A page can be short or empty while `hasMore` is true, so follow `nextCursor` to the end.
+
+```typescript
+  const names: string[] = [];
+  let page = await client.db3.listCollections(db3Id, { limit: 50 });
+  for (;;) {
+    names.push(...page.items.map((collection) => collection.name));
+    if (!page.hasMore) break;
+    page = await client.db3.listCollections(db3Id, { limit: 50, cursor: page.nextCursor });
+  }
 ```
 
 | Role | Can |
@@ -1120,8 +1182,8 @@ A collection is a set of databases shared together: its members reach every data
 - A sync-off database can't be added, and a group can't be granted a role on a collection holding one (`DB3_SYNC_OFF_NO_SHARING`).
 - Group sharing changes and deletion are refused above 200 databases, and deletion also above databases × groups 400 (`COLLECTION_FANOUT_LIMIT`).
 - Custodian: who holds the collection, `user:<userId>` (that member holds `owner`) or `app` (no owner). A client's create is held by its creator; a client can't name a custodian (`403 CUSTODIAN_NOT_ALLOWED`). A function's `ctx.api.collections.create({ body: { name } })` is held by the invoking member, who can use the `owner` role directly; `body.custodian` names `"app"` or any member instead (`404 SUBJECT_USER_NOT_FOUND` for a non-member). A run with no caller (cron, webhook) must name one (`CUSTODIAN_REQUIRED`), and a run an agent drives may name `"app"` or its initiator but no other member (`SUBJECT_USER_FORBIDDEN`). The admin API (`primitive collections create --owner`) also names one.
-- Functions: `ctx.api.collections` creates, deletes and shares collections and adds databases; `ctx.api.collections.listDb3({ collectionId })` lists them. Rules the roles don't express go in a function whose `authorize` uses `requireCollectionRole`.
-- CLI: `primitive collections create|get|delete|transfer`, `collections documents add|remove <collection-id> <db3-id>`, `collections members add|set-role|list|remove`.
+- Functions: `ctx.api.collections` creates, deletes and shares collections and adds databases; `ctx.api.collections.listDb3({ collectionId })` lists them, and `ctx.api.db3.listCollections({ db3Id })` lists the collections a database is in. Rules the roles don't express go in a function whose `authorize` uses `requireCollectionRole`.
+- CLI: `primitive collections create|get|delete|transfer`, `collections documents add|remove <collection-id> <db3-id>`, `collections members add|set-role|list|remove`; `primitive db3 collections list <db3-id>` for the collections a database is in.
 
 ### Custody
 

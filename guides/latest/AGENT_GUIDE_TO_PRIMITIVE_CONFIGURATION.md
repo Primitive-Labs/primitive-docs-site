@@ -510,8 +510,9 @@ outside a project the server is `PRIMITIVE_SERVER_URL` or the default and there
 is no app. Outside a project `apps list`, `apps delete` and the `usage` reads
 given an app id (`usage get <app-id>`, `--app`) run against that server with
 its login; every other command needs a project. Every login, step-up and CI session is
-granted only when the user presses Approve on a console page naming its apps
-and access, so an agent cannot complete one alone; ask the user to approve it.
+granted only when the user signs in on the login page and presses Approve there,
+after checking that the match code it shows matches the one in the terminal, so
+an agent cannot complete one alone; ask the user to approve it.
 
 The scopes are `read`, `write`, `admin`, `data:read` and `data:write`:
 
@@ -550,7 +551,7 @@ primitive login --step-up --scope admin
 
 Deleting a `default` or `protected` app, removing a
 collaborator, changing a user's role and lowering the protection level need
-`admin`; a step-up holds it only when asked for. The console asks for Approve, and Google re-prompts for `admin`. A
+`admin`; a step-up holds it only when asked for. The login page asks for Approve, and Google re-prompts for `admin`. A
 command refused for lacking `admin`, or by a protected app, retries once with
 the stored step-up; `primitive logout` ends both.
 

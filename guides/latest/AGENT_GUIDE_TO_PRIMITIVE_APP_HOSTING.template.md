@@ -11,7 +11,7 @@ primitive hosting deploy dist --slug my-app   # first deploy: claims the slug
 primitive hosting deploy                      # later deploys: finds the app by id
 ```
 
-`deploy` hashes the build, uploads only the files that changed since the last deployment, activates the new one, and waits (at most 120 s) until the origin actually serves it before returning — it reports `uploaded`/`reused` counts. `--routing spa` (the default) serves `index.html` for any path with no matching file; `--routing static` answers 404 with the deployment's own `404.html` when it has one. `--app <app-id>` targets another app than the environment's current one, on every `hosting` command.
+`deploy` hashes the build, uploads only the files that changed since the last deployment, activates the new one, and waits (at most 120 s) until the origin actually serves it before returning — it reports `uploaded`/`reused` counts. For a short time after it returns, a request can still get `503` with `Retry-After`; a smoke test right after a deploy should retry those for up to about 30 s. `--routing spa` (the default) serves `index.html` for any path with no matching file; `--routing static` answers 404 with the deployment's own `404.html` when it has one. `--app <app-id>` targets another app than the environment's current one, on every `hosting` command.
 
 ## From the web template
 

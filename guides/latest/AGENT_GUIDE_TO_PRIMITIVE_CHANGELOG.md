@@ -4,6 +4,94 @@ User-visible changes in each production release of the Primitive platform, newes
 
 <!-- changelog:insert — the nightly docs sweep maintains the `## Unreleased` section directly below this line; the production deploy date-stamps it. Keep this comment in place. -->
 
+## 2026-12-04
+
+### Databases
+
+- A db3 model field can be `geo`, holding `null` or one point `{ lat, lng }`, declared in a db3 type file or in code: the JavaScript client exports `GeoPoint` and `isGeoPoint`, the Swift client has `GeoPoint`, and `ctx.db3` in a server function types the field as `GeoPoint`; adopt it once your app's clients run this release, since older clients refuse a point.
+- With a `geo` index on the field, a db3 query finds records by location: `$geoWithin` keeps those inside a box or a circle, and `$geoNear` answers the nearest, each with its `_distance`, on the server, in `ctx.db3` and from the device's copy in JavaScript.
+- In JavaScript, `withTransaction` takes `isolated: true` so several calls can run in parallel on one client, each landing as an entry of its own: the callback receives a transaction, and `save`, `delete`, `increment` and a nested call join it by naming it with `transaction`.
+- A db3 query, and each `query` read of a `batchRead` or `batch`, takes `projection` to answer only the fields you name or every field but those, in the JavaScript client, `ctx.db3` and `primitive db3 records query --projection`, with rows typed to match, and in the Swift client's batch reads.
+- An include's `projection` leaves out a listed field the related record doesn't hold, where it used to answer `null`.
+- A bucket's files have the same blob object as a database's: `client.blobBuckets.blobs(bucket)` in JavaScript and `blobBuckets.blobs(_:)` in Swift upload, read, prefetch, list and delete, keep uploads queued on the device until the network is back, and serve reads from the device's copy first; in SwiftUI, `BlobImage` shows a bucket's images, and cache rules set how long db3 and bucket copies stay on the device.
+- A device's copies of db3 and bucket blobs are checked with the server after 30 minutes and dropped when it answers `403` or `404`, a blob over 10 MB is no longer kept on the device, and the README and Vue template service workers serve a bucket's downloads; apps that copied the README worker should copy it again.
+- A database's or bucket's blob object mints up to 100 signed URLs in one request with `getSignedUrls`, in the JavaScript and Swift clients, and in a server function a blob list takes `signedUrls: true` to answer each item's URL.
+- A blob's signed URL answers `Range` requests, so video and audio can seek, takes a `disposition` to always download the file, and stops working once the blob is replaced.
+- `ctx.api.db3.blobs.getSignedUrls` lists the ids that have no uploaded blob in `missing`, where it used to answer a URL for them.
+- A db3 blob upload answered `409` (other bytes already stored under its id) fails at once instead of being retried, and a read or prefetch whose signed-in user changes partway keeps no copy for either user, in the JavaScript and Swift clients.
+- **Fixed:** In a web app open in two tabs, a queued blob upload is sent once, where a tab that signed in used to send it again.
+- **Fixed:** In JavaScript, `withTransaction` calls that overlap on one client no longer drop saves: they share one entry, written when the call that started first ends.
+- **Fixed:** A db3's stats answer `lastModifiedAt` as the time its records were last written, where it used to be the database's metadata time, which they now answer as `metadataModifiedAt`; `primitive db3 stats` shows both.
+
+### Collections
+
+- `collections.listDb3(collectionId)` in the JavaScript and Swift clients lists a collection's db3s a page at a time, with your permission on each.
+
+### Child apps
+
+- **Fixed:** A child app's first full `config push` after a scoped push applies `app.toml`, where it used to report it as a conflict.
+
+### Sign-in and sessions
+
+- An app can sign a user in with a Google ID token from One Tap or Android's Credential Manager: `POST /app/{appId}/api/auth/google/start` answers a single-use nonce and the app's `web` client id, and `POST /app/{appId}/api/auth/google/verify` exchanges the token for a session. `primitive google-sign-in-attempts list` lists an app's unexpired attempts.
+- **Breaking:** A Google sign-in's callback (`handleOAuthCallback`, `handleSignInCallback` or `exchangeOAuthCode`) accepts its `state` only in the browser tab that started the sign-in, once and within an hour, and rejects anything else with `AuthError` before sending a request. An app that uses the refresh proxy must also take the starter template's new `worker.js`, whose proxy answers only same-origin requests from the app's own pages.
+- A relying party under `[auth.passkeys]` in `app.toml` lists `androidCertHashes` to accept passkeys from Android apps signed with those certificates.
+
+### Email
+
+- Platform email is sent from `primitiveapi.com`: sign-in codes and links from `auth.primitiveapi.com`, and sharing, invitation and notification mail from `notify.primitiveapi.com`. Mail an app sends with `email.send`, and an admin's template test email, come from `notifications@notify.primitiveapi.com`, where they used to come from the sign-in address. Update any mail filter or allow-list that matches the old `primitive.app` senders.
+
+### Agents
+
+- A server tool's `tool_call` step splits its `durationMs` into `dispatchMs`, `authorizeMs` and `handlerMs`, and a task tool's step carries `dispatchMs` for its start; `ctx.agents.createSession` answers `timing` (`totalMs`, `resolveMs`, `db3Ms`, `bindMs`, `rowsMs`), and the session's record keeps the same figures as `createTotalMs` and the rest, in the JavaScript and Swift clients.
+
+### Server functions
+
+- `ctx.db3.parallel` sends `batch` and `batchRead` requests to several databases in one call, in beta: each database's handle builds its request with `batchRequest` or `batchReadRequest`, and each result is typed by that handle, with `ok` to narrow its body. A `db3` override passed to `createTestContext` can carry `parallel`.
+- **Breaking:** A typed `ctx.db3` filter, a value annotated `Db3.<Model>Filter` or a model handle's filter under `Db3FilterTyping`, takes the operators and values the JavaScript and Swift clients take for each field kind. This changes the beta typed-filter surface of the 2026-11-23 release: `$all` and `$size` apply to `stringset` fields only; a `stringset` field takes no value, so match its members with `$contains` or `$all` (`null` still matches an absent set); a `vector` field takes `$exists` only; and a `date` field takes a date string, not a `Date`, so write `.toISOString()`. `config push` refuses an annotated filter that uses anything else, and warns on one through the handle unless the app opted in. A filter typed `Record<string, unknown>` is not checked. `Db3CommonOperators`, `Db3RangeOperators` and `Db3MemberOperators` are deprecated: read a kind's operators from `Db3FieldOperators<K>`.
+- With `Db3FilterTyping` enforced, each read of a typed handle's `batchRead` or `batch` is checked against the model it names.
+- **Fixed:** A task run whose Durable Object storage is reset during a step runs that step again and carries on, where every later step, including a failure step in the handler's `catch`, used to fail.
+
+### Models and queries
+
+- A `vector` field of a model `swift-bao-codegen` generates has a typed token on `fields` that takes `exists` only: `NoteRecord.fields.embedding.exists()`.
+
+### App hosting
+
+- On the `wfp` backend, `primitive hosting deploy` and `activate` return once the origin has kept serving the deployment for a few seconds.
+
+### Configuration and CLI
+
+- `resolveBackend` in the JavaScript client counts a policy read answered with a redirect, a status other than 200 or a body that isn't a JSON object as a failed read, where it used to read as an empty policy.
+- `primitive login`, a step-up, `token`, `auth sessions create` and `init` sign in through the login page by default against every server, production included: the CLI prints a match code, you sign in with Google, an emailed code or link, or a passkey, and approve when the codes match. `PRIMITIVE_LOGIN_V2=0` uses the older sign-in for one command, and a server without the login page still gets the older sign-in by itself.
+
+### API and clients
+
+- **Breaking:** In Swift, `Db3IndexKind`, `PrimitiveFieldType`, `JsBaoErrorCode` and `TomlSchemaLoaderError` are extensible structs and `PrimitiveValue` and `DocumentRecordValue` gain an `.other(type:json:)` case, so a `switch` over any of them needs a `default` and their `init(rawValue:)` no longer returns an optional.
+- A request that reads or writes stored files adds `r2`, `r2Calls` and `r2Max` to its `Server-Timing` header, and a db3 blob download adds `blobR2Ops`, `blobR2Ms` and `blobCacheHit`, so slow file storage can be told apart from the rest of the request.
+- A db3 blob downloaded through a signed URL is read the way a member's download is: one file storage call, none for a blob another reader downloaded recently, and the same `blobR2Ops`, `blobR2Ms` and `blobCacheHit` entries in its `Server-Timing` header.
+
+### Starter templates
+
+- **Fixed:** The Vue and iOS templates' data loaders show a load's rows when changes arrive during it and then reload once more, so a view of a busy model no longer stays empty.
+
+## 2026-11-24
+
+### Databases
+
+- **Breaking:** A db3 tag is 1 to 48 characters, each one of `A-Z`, `a-z`, `0-9`, `_` and `-`: creating a database with any other tag, or adding one, is refused (`INVALID_ARGUMENT` in the clients, `400 INVALID_TAG` from the server); rename a tag that breaks the rule by removing it and adding the new one.
+- **Breaking:** In the Swift client, `downloadUrl` and `prefetch` on a db3 blob context throw, so a call to either needs `try`.
+- **Breaking:** A `client.db3` call rejects an id, name or key that is exactly `.` or `..` with `INVALID_ARGUMENT`, in the JavaScript and Swift clients.
+
+### Analytics
+
+- `ctx.api.analytics.listEvents` and the REST event feed answer the standard list envelope: page with `limit` and `cursor`, and read `items`, `nextCursor` and `hasMore`.
+- **Deprecated:** On the event feed, the `page` parameter and the keys `rows`, `page`, `page_size`, `total_rows` and `_timing` are removed in the first breaking release after 2027-02-15.
+
+### Sign-in and sessions
+
+- **Fixed:** In the Swift client, signing in as another user in the same process opens the new user's databases without a relaunch, and calling `rebindUserScopedStorage()` is no longer needed.
+
 ## 2026-11-23
 
 ### Databases

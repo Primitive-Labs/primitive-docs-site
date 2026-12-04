@@ -86,7 +86,7 @@ Any other 4xx is `INVALID_REQUEST`; any other 5xx is `INTERNAL_ERROR`.
 - **3xx is not an error**: the blob download's `304 Not Modified` is bodyless, and the OAuth initiation redirects.
 - **A failing `HEAD` has no body** — HTTP forbids one. It answers the same status and headers its `GET` counterpart would; issue the `GET` when the code is needed.
 - **WebSocket error frames** are a separate surface with their own shape.
-- **A server function that throws answers HTTP `200`**, not a 4xx/5xx: the envelope carries `status: "failed"` and an `errorCode` (`FUNCTION_THREW`, `FUNCTION_OUTPUT_INVALID`, …). Only a refusal before the code ran (gate, unknown key, rate ceiling) is an error response. See [Server Functions — Invoking](AGENT_GUIDE_TO_PRIMITIVE_SERVER_FUNCTIONS.md#invoking).
+- **A server function that throws answers HTTP `200`**, not a 4xx/5xx: the envelope carries `status: "failed"` and a `failure` object: `failure.code` (`FUNCTION_THREW`, `FUNCTION_OUTPUT_INVALID`, …) and `failure.message`. Only a refusal before the code ran (gate, unknown key, rate ceiling) is an error response. See [Server Functions — Invoking](AGENT_GUIDE_TO_PRIMITIVE_SERVER_FUNCTIONS.md#invoking).
 
 ## Related Guides
 

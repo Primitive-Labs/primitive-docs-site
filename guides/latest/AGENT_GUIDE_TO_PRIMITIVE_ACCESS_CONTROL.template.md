@@ -232,7 +232,7 @@ export default defineFunction("team-digest", {
 
 ### `fail`
 
-Call `fail(code, message?)` from a handler to end it with your own code; the caller gets `{ errorCode: code, error: message ?? code }`. Any non-empty string is a valid code. Called from inside `authorize` instead, it throws and denies the caller the same uniform way.
+Call `fail(code, message?)` from a handler to end it with your own code; the caller gets `failure: { kind: "failed", code, message: message ?? code }` on an invoke and on a task run alike. A code is at most 128 bytes, contains no `:`, and is not a platform code (`FUNCTION_TIMEOUT`, `FUNCTION_THREW`, `ENGINE_*`, …); any other value reads `code: "FUNCTION_THREW"` with the value at the start of `message`. Called from inside `authorize` instead, it throws and denies the caller the same uniform way.
 
 ### Testing `authorize` without running the handler
 
@@ -270,7 +270,7 @@ primitive functions authorize --cases --all          # run every case file in th
 | Function `authorize` | Who can invoke it, decided in code | Required — push refuses a new or changed version with none |
 | Blob bucket preset | Reads, uploads, listing, deletion, sharing | One of four presets is required |
 
-Resource rules add context such as `record.blobCreatedBy`. See the feature guide for its variables.
+Resource rules add context of their own, such as a metadata rule's `md.self`. See the feature guide for its variables.
 
 Groups and collections have no rule set: every group and collection has the same fixed, platform-enforced roles — see [Users and Groups](AGENT_GUIDE_TO_PRIMITIVE_USERS_AND_GROUPS.md#group-roles); collections: owner, manager, editor, contributor, viewer. A rule the roles don't express goes in a server function's `authorize` (`requireMember`, `requireCollectionRole`, above).
 
