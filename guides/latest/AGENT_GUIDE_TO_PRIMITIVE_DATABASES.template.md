@@ -334,7 +334,7 @@ Server function: `await ctx.db3(id, "workspace").batchRead([{ model: "tasks", ac
 
 {{ example: databases/records-parallel }}
 
-Server function: `await ctx.api.db3.parallel({ body: { requests: [{ db3Id, route: "batch-read", body: { operations } }, ...] } })`. CLI: `primitive db3 records parallel --file requests.json` (exits 1 when any request answered 400 or more; `--json`).
+Server function: each handle builds its request, `ctx.db3.parallel` sends them: `const { results: [a, b] } = await ctx.db3.parallel([ctx.db3(id1, "projects").batchReadRequest([...]), ctx.db3(id2, "team").batchRequest([...], { requestId })])`. `batchRequest` / `batchReadRequest` take what `batch` / `batchRead` take and send nothing; each result is `{ status, ok, body }`, and after `if (r.ok)` its `body` is typed as that handle's `batch` / `batchRead` answer (else the error envelope). Requests from handles with different `asUser` reject `DB3_PARALLEL_INVALID` before sending. `ctx.api.db3.parallel({ body: { requests } })` is the untyped form. CLI: `primitive db3 records parallel --file requests.json` (exits 1 when any request answered 400 or more; `--json`).
 
 - Each request is `{ db3Id, route: "batch" | "batch-read", body }`, `body` exactly that call's body. The answer is `results: [{ status, body }]` in request order; a refused request is answered in its place, never thrown.
 - The call itself is refused 400 only for its shape: `DB3_PARALLEL_INVALID` (no requests, more than 10, a bad item, `details.index`) and `DB3_PARALLEL_DUPLICATE_DB3` (a database named twice, `details.indexes`); nothing runs.
@@ -384,6 +384,8 @@ Gotchas:
 ### Bulk loading
 
 Use a bulk load — not saves or `batch()` — for imports, reference datasets, and any change of thousands of records or more than 1 MiB: one session uploads every row and they apply together.
+
+One load per database at a time, from any client, the CLI or a function: opening a load while another is uploading, committed or applying is refused 409 `DOCUMENT_INGEST_ACTIVE` (with that load's `sessionId`). A load left open blocks the next until it is aborted (`primitive db3 ingests abort`) or its upload window expires.
 
 {{ example: databases/bulk-load }}
 
@@ -724,6 +726,10 @@ A collection is a set of databases shared together: its members reach every data
 
 {{ example: collections/access }}
 
+Which collections a database is in: a member sees the ones they belong to, an app owner or admin every one. A page can be short or empty while `hasMore` is true, so follow `nextCursor` to the end.
+
+{{ example: collections/for-database }}
+
 | Role | Can |
 |---|---|
 | `owner` | Everything a manager can, and delete the collection; one per collection (the custodian) |
@@ -736,8 +742,8 @@ A collection is a set of databases shared together: its members reach every data
 - A sync-off database can't be added, and a group can't be granted a role on a collection holding one (`DB3_SYNC_OFF_NO_SHARING`).
 - Group sharing changes and deletion are refused above 200 databases, and deletion also above databases × groups 400 (`COLLECTION_FANOUT_LIMIT`).
 - Custodian: who holds the collection, `user:<userId>` (that member holds `owner`) or `app` (no owner). A client's create is held by its creator; a client can't name a custodian (`403 CUSTODIAN_NOT_ALLOWED`). A function's `ctx.api.collections.create({ body: { name } })` is held by the invoking member, who can use the `owner` role directly; `body.custodian` names `"app"` or any member instead (`404 SUBJECT_USER_NOT_FOUND` for a non-member). A run with no caller (cron, webhook) must name one (`CUSTODIAN_REQUIRED`), and a run an agent drives may name `"app"` or its initiator but no other member (`SUBJECT_USER_FORBIDDEN`). The admin API (`primitive collections create --owner`) also names one.
-- Functions: `ctx.api.collections` creates, deletes and shares collections and adds databases; `ctx.api.collections.listDb3({ collectionId })` lists them. Rules the roles don't express go in a function whose `authorize` uses `requireCollectionRole`.
-- CLI: `primitive collections create|get|delete|transfer`, `collections documents add|remove <collection-id> <db3-id>`, `collections members add|set-role|list|remove`.
+- Functions: `ctx.api.collections` creates, deletes and shares collections and adds databases; `ctx.api.collections.listDb3({ collectionId })` lists them, and `ctx.api.db3.listCollections({ db3Id })` lists the collections a database is in. Rules the roles don't express go in a function whose `authorize` uses `requireCollectionRole`.
+- CLI: `primitive collections create|get|delete|transfer`, `collections documents add|remove <collection-id> <db3-id>`, `collections members add|set-role|list|remove`; `primitive db3 collections list <db3-id>` for the collections a database is in.
 
 ### Custody
 

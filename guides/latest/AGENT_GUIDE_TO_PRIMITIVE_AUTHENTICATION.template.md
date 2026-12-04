@@ -54,16 +54,18 @@ Use `emailSignInEnabled` to control email sign-in UI. It defaults to `true`.
 
 ### Passkey RP config (`passkeyRpConfig`)
 
-`passkeyRpConfig` is a map keyed by RP ID (a bare domain — no protocol, no port, no path), with each value `{ name: string }`. One app can register passkeys against several origins (e.g. `app.example.com` and `staging.example.com`):
+`passkeyRpConfig` is a map keyed by RP ID (a bare domain — no protocol, no port, no path), with each value `{ name: string, androidCertHashes?: string[] }`. One app can register passkeys against several origins (e.g. `app.example.com` and `staging.example.com`):
 
 ```jsonc
 "passkeyRpConfig": {
-  "app.example.com":     { "name": "Example" },
+  "app.example.com":     { "name": "Example", "androidCertHashes": ["<base64url SHA-256>"] },
   "staging.example.com": { "name": "Example (staging)" }
 }
 ```
 
-`getAuthConfig()` returns the effective map. Configure passkeys via `passkeyRpConfig`.
+`androidCertHashes` lists the Android signing certificates whose passkeys that RP accepts (the origin `android:apk-key-hash:<hash>`): 1 to 20 distinct unpadded base64url SHA-256 values (43 characters), omitted when none. A `keytool` colon-hex fingerprint is refused; convert it first.
+
+`getAuthConfig()` returns the effective map without `androidCertHashes`. Configure passkeys via `passkeyRpConfig`.
 {{/lang}}
 
 ## Email Sign-In (One Email, One or Two Credentials)
@@ -349,6 +351,29 @@ For Apple, this only resolves on **first** sign-in (`isNewUser == true`); a repe
 
 Gate the buttons on the auth config: `googleSignInAvailable` for Google — the provider enabled and this app's `ios` client entry usable — and `hasApple` for Apple (`AuthConfigInfo` also carries `appleSignInEnabled`). The starter template's `AuthModel` wraps both helpers and renders only the providers `availableProviders` reports.
 {{/lang}}
+
+### Google ID-token sign-in (HTTP)
+
+For a Google ID token the app gets itself (One Tap, Android Credential Manager), two unauthenticated requests sign in. Needs Google enabled and a usable `web` client.
+
+1. `POST /app/{appId}/api/auth/google/start` {{ status: op:POST /app/{appId}/api/auth/google/start }}, no body → `{ attemptId, nonce, clientId, expiresAt }`. Request the ID token from Google with audience `clientId` (the app's `web` client) and nonce `nonce`.
+2. `POST /app/{appId}/api/auth/google/verify` {{ status: op:POST /app/{appId}/api/auth/google/verify }}, `Content-Type: application/json`, body `{ attemptId, idToken }` → `{ token, user: { userId, email, name }, isNewUser, expiresAt }` plus the `rt-{appId}` refresh cookie, as `POST auth/oauth/callback` answers.
+
+| Answer | Meaning |
+|---|---|
+| 400 `Google sign-in is not enabled for this app` | Google off, or no usable `web` client (both requests) |
+| 401 `GOOGLE_SIGN_IN_ATTEMPT_INVALID` | Attempt unknown, expired (10 minutes) or already used; start again |
+| 401 `INVALID_TOKEN` | Token refused; for another client, the message names the expected `clientId` |
+| 403 | A request `Origin` the app's `[cors].allowedOrigins` does not list |
+| 415 | Body not sent as `application/json` |
+| 429 `RATE_LIMITED` | Too many starts or failed verifies from one address; `retryAfter` seconds |
+
+**Watch out when calling verify:**
+
+- An attempt signs in once. A refused token leaves it usable; a sign-in refused after the token checks out (unverified email, invite-only app) spends it.
+- A native app sends no `Origin` header. A browser page's origin must be listed in `[cors].allowedOrigins`.
+
+`primitive google-sign-in-attempts list` {{ status: cli:google-sign-in-attempts list }} lists the app's unexpired attempts (`attemptId`, `createdAt`, `expiresAt`, `usedAt`), newest first; `--limit`, `--cursor` and `--json` page and script it.
 
 ---
 

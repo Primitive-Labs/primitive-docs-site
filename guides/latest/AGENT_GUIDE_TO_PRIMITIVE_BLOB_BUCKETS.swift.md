@@ -4,7 +4,7 @@ Guidelines for AI agents implementing bucket storage in Primitive apps. **Blob b
 
 ## Bucket operations
 
-Blob calls go through the bucket object, `client.blobBuckets.blobs(bucketIdOrKey)`, which has the methods of a database's `client.db3.blobs(db3Id)`: `upload` (queued while offline), `list`, `get`, `read` (local copy first), `prefetch`, `delete`, `deleteBatch` and the upload queue. Bucket administration and signed URLs stay on `client.blobBuckets`. An upload takes `tags` — there is no arbitrary `metadata` field.
+Blob calls go through the bucket object, `client.blobBuckets.blobs(bucketIdOrKey)`, which has the methods of a database's `client.db3.blobs(db3Id)`: `upload` (queued while offline), `list`, `get`, `read` (local copy first), `prefetch`, `delete`, `deleteBatch`, `getSignedUrls` and the upload queue. Bucket administration stays on `client.blobBuckets`. An upload takes `tags` — there is no arbitrary `metadata` field.
 
 ### Upload
 
@@ -35,18 +35,17 @@ A `blobId` you name is checked on the device first: one that is not a ULID throw
 ```swift
   // The bytes: the copy on this device first, else the server's (kept locally).
   // A copy older than 30 minutes is checked with the server when online.
-  let bytes = try await client.blobBuckets.blobs("avatars").read(blobId: blobId)
+  let blobs = client.blobBuckets.blobs("avatars")
+  let bytes = try await blobs.read(blobId: blobId)
 
   // A signed URL, for anyone holding the link until it expires
-  let signed = try await client.blobBuckets.getSignedUrl(
-    bucketIdOrKey: "avatars", blobId: blobId, expiresInSeconds: 3600
-  )
-  let url = signed.url
+  let signed = try await blobs.getSignedUrls(blobIds: [blobId], expiresInSeconds: 3600)
+  let url = signed.items.first?.url
 ```
 
 `read` serves the copy on the device first; with none, while offline, it throws `JsBaoError` `.offline`. See [Local copies](#local-copies).
 
-A download, direct or signed, is `inline` only for `image/*` other than SVG, `audio/*` and `video/*`; every other type is an `attachment`, and every answer carries `nosniff`. Over HTTP the bytes are `GET …/blobs/{blobId}/download` (`304` on `If-None-Match`, `206` on `Range`, and a `HEAD` form) and the metadata is `GET …/blobs/{blobId}`.
+A download, direct or signed, is `inline` only for `image/*` other than SVG, `audio/*` and `video/*`; every other type is an `attachment`, and every answer carries `nosniff`. A signed URL minted with `disposition: "attachment"` always downloads. Over HTTP the bytes are `GET …/blobs/{blobId}/download` (`304` on `If-None-Match`, `206` on `Range`, and a `HEAD` form) and the metadata is `GET …/blobs/{blobId}`; a signed URL answers `304` and `206` the same way.
 
 ### List / metadata / delete
 
@@ -73,7 +72,7 @@ A download, direct or signed, is `inline` only for `image/*` other than SVG, `au
 
 **Gotcha when retrying deletion:** a missing blob still undergoes the preset's access check with `record.blobCreatedBy == null`. Under `personal-uploads`, whose fixed `delete` access is uploader-only (`record.blobCreatedBy == user.userId`), that compares `null` to the caller's id and refuses — so a member retrying a delete that already succeeded gets refused rather than a no-op. There's no rule to loosen for it; a function (acting on the app's own authority, bypassing the preset) is the way to make such a retry succeed.
 
-From the CLI, `primitive blob-buckets head <bucket-id-or-key> <blob-id>` prints one blob's metadata (size, content type, sha256, tags, uploader, `createdAt`) without downloading the bytes — the `getMetadata` call as a command; add `--json` for the raw `BlobInfo`. `primitive blob-buckets delete-blob <bucket-id-or-key> <blob-id...>` deletes one or many — multiple ids go through the batch endpoint as one all-or-nothing call, and `--batch` forces the batch endpoint even for a single id.
+From the CLI, `primitive blob-buckets head <bucket-id-or-key> <blob-id>` prints one blob's metadata (size, content type, sha256, tags, uploader, `createdAt`) without downloading the bytes — the `getMetadata` call as a command; add `--json` for the raw `BlobInfo`. `primitive blob-buckets metadata <bucket-id-or-key> <blob-id...>` prints up to 100 at once and the ids not found, and `list-blobs --signed-urls` prints each listed blob's signed URL. `primitive blob-buckets delete-blob <bucket-id-or-key> <blob-id...>` deletes one or many — multiple ids go through the batch endpoint as one all-or-nothing call, and `--batch` forces the batch endpoint even for a single id.
 
 ### Bucket admin (create / list / get / delete)
 
@@ -213,19 +212,30 @@ Don't reach for `permanent` for short-lived content — pay only for what you ne
 
 ## Client API
 
-Bucket administration and signed URLs live at `client.blobBuckets`; a bucket's blobs at `client.blobBuckets.blobs(bucketIdOrKey)`, a new object per call over the client's one queue and local copies. The core operations (upload, signed URL, read, list, metadata, delete) are shown in **Bucket operations** above; bucket admin in **Bucket admin**.
+Bucket administration lives at `client.blobBuckets`; a bucket's blobs, signed URLs included, at `client.blobBuckets.blobs(bucketIdOrKey)`, a new object per call over the client's one queue and local copies. The core operations (upload, signed URL, read, list, metadata, delete) are shown in **Bucket operations** above; bucket admin in **Bucket admin**.
 
 Notes on the surface:
 
 - **Upload** `tags` is the only extra metadata — there is no arbitrary `metadata` field; `blobId` (a ULID) is optional. Accepts `data: Data`; answers `BlobUploadResult` (`blobId`, `numBytes`, `contentType`, `bytesTransferred`). `get(blobId:)` answers the stored `BucketBlobInfo`.
-- **Signed URL** defaults to 300s, min 30s, max 86400s (clamped server-side). Result: `{ url, token, expiresAt (unix seconds), expiresInSeconds }`. The URL opens only the blob it was minted for: once that blob is deleted or replaced under its id, it is refused with `403`.
+- **Signed URLs** (`getSignedUrls`) take 0 to 100 ids and an expiry of 30 to 86,400 seconds (default 300); a value out of range is refused, never clamped. Result: `{ items: [{ blobId, url, token }], missing, expiresAt (unix seconds), expiresInSeconds }`. A URL opens only the blob it was minted for: once that blob is deleted or replaced under its id, it is refused with `403`.
 - **Read** answers the blob's bytes as `Data` (`read(blobId:as: String.self)` and `read(blobId:as: T.self)` decode them), from the local copy when there is one. `downloadRequest(blobId:)` is the authenticated `URLRequest`, for an image library.
 - **List** is cursor-paginated; default limit 100, max 1000.
 
 
 ### Signed URLs
 
-The signed-URL call is shown in **Read (signed URL / download)** above. A signed URL bypasses the bucket's preset entirely (anyone with the URL can read until it expires). Treat them as bearer tokens. Don't email or log them.
+The bucket object's `getSignedUrls` mints URLs for up to 100 blobs in one request:
+
+```swift
+  let signed = try await client.blobBuckets.blobs("avatars")
+    .getSignedUrls(blobIds: blobIds, expiresInSeconds: 3600, disposition: .inline)
+
+  // Each URL is a bearer credential: load it in an image view, never in a log.
+  let urls = Dictionary(signed.items.map { ($0.blobId, $0.url) }, uniquingKeysWith: { first, _ in first })
+  // signed.missing: the ids with no blob in the bucket; signed.expiresAt: unix seconds
+```
+
+Each id with a blob gets a URL, in order; the others come back in `missing`. Every id must pass the preset's `share` rule, or the whole call is `403` with no URLs. A signed URL bypasses the bucket's preset entirely (anyone with the URL can read until it expires). Treat them as bearer tokens. Don't email or log them. The call is never queued offline, and a blob loaded through a URL is not kept on the device: use `read` or `prefetch` for an offline copy.
 
 The signed-URL request endpoint requires `member` permission on the app, so generation itself is restricted to authenticated app users — even for a `public` bucket. The resulting URL is then unauthenticated.
 
@@ -271,9 +281,17 @@ A bucket object keeps a copy of each blob it uploads or reads, in memory, and th
 
 ## From a server function
 
-A server function reaches buckets through `ctx.api.blobBuckets` — `upload`, `get` (metadata), `download`, `downloadHeaders`, `getSignedUrl`, `getSignedUrls` (up to 100 ids), `list`, `delete`, `deleteBatch` (up to 500 ids), and bucket-level `getBucket` / `listBuckets` / `updateBucket`, plus `createBucket` / `deleteBucket`, which need the `blobBuckets:createBucket` / `blobBuckets:deleteBucket` capabilities. Function code acts as the system, so the bucket's preset — which governs client calls — is not evaluated; the function's own `authorize` method is the authorization.
+A server function reaches buckets through `ctx.api.blobBuckets` — `uploadFile`, `upload`, `signedUploadUrl` / `signedUploadUrls`, `get` (metadata), `getMetadataBatch` (up to 100 ids), `download`, `downloadHeaders`, `getSignedUrl`, `getSignedUrls` (up to 100 ids), `list`, `delete`, `deleteBatch` (up to 500 ids), and bucket-level `getBucket` / `listBuckets` / `updateBucket`, plus `createBucket` / `deleteBucket`, which need the `blobBuckets:createBucket` / `blobBuckets:deleteBucket` capabilities. Function code acts as the system, so the bucket's preset — which governs client calls — is not evaluated; the function's own `authorize` method is the authorization.
 
-`upload` takes the blob's id and the bytes' size and base64 SHA-256, as a database blob's upload does: `ctx.api.blobBuckets.upload({ bucketId, blobId, "X-Blob-Filename": filename, "X-Blob-Size": size, "X-Blob-Sha256": sha256, body })`. A blob a function stores has `createdBy: null`.
+`uploadFile` stores a file from its bytes, a filename and a content type, minting the `blobId` (a ULID) unless given one and computing the size and base64 SHA-256; it answers the blob's metadata plus `bytesTransferred`. `tags` are stored as given, any Unicode included.
+
+```ts
+const blob = await ctx.api.blobBuckets.uploadFile({ bucketId: "exports", bytes: csv, filename: "export.csv", contentType: "text/csv", tags: ["monthly"] });
+```
+
+`uploadFile` calls `upload`, which takes the blob's id and the bytes' size and base64 SHA-256, as a database blob's upload does: `ctx.api.blobBuckets.upload({ bucketId, blobId, "X-Blob-Filename": filename, "X-Blob-Size": size, "X-Blob-Sha256": sha256, body })`. A blob a function stores has `createdBy: null`. Pass `uploader` (or `"X-Blob-Uploader"` on `upload`) with a member's user id to store it as theirs: their `createdBy`, so in a `personal-uploads` bucket they read and delete it and other members cannot. Only a server function names an uploader (`403 UPLOADER_FUNCTION_ONLY` otherwise), never a signed-out run, and a non-member is `404 SUBJECT_USER_NOT_FOUND`.
+
+To let a page upload a file straight to a bucket with no credential, mint a signed upload URL: `ctx.api.blobBuckets.signedUploadUrl({ bucketId, body: { maxBytes, contentType, filename?, tags?, uploader?, expiresInSeconds? } })` answers `{ url, blobId, bucketId, token, tokenId, maxBytes, contentType, filename, expiresAt, expiresInSeconds }`, and `signedUploadUrls` mints up to 100 at once. The page `PUT`s the bytes to `url` with the URL's `contentType`; the URL takes one upload, and stores under `blobId` with no storage usage recorded. The rules, limits and refusals are those of a database's signed upload URL (see the blobs guide).
 
 To sign a page of images, call `getSignedUrls` once rather than `getSignedUrl` per blob: one request whatever the count.
 
@@ -284,7 +302,58 @@ const { items, missing } = await ctx.api.blobBuckets.getSignedUrls({
 });
 ```
 
-It answers `{ items: [{ blobId, url, token }], missing, expiresAt, expiresInSeconds }`: a URL (the same `getSignedUrl` mints) for each id that has a blob, in order, and the ids with none in `missing`. `expiresInSeconds` is 30 to 86,400 (default 300), and at most 3,600 in a signed-out run (where `getSignedUrl` refuses more too); a value outside it, more than 100 ids or an empty id is `400 SIGNED_URL_OPTIONS_INVALID`, never clamped. A member calling it over the API has every id checked against the bucket's `share` rule first; one refusal fails the call with no URLs.
+It answers `{ items: [{ blobId, url, token }], missing, expiresAt, expiresInSeconds }`: a URL (the same `getSignedUrl` mints) for each id that has a blob, in order, and the ids with none in `missing`. `expiresInSeconds` is 30 to 86,400 (default 300), and at most 3,600 in a signed-out run (where `getSignedUrl` refuses more too); a value outside it, more than 100 ids or an empty id is `400 SIGNED_URL_OPTIONS_INVALID`, never clamped. `disposition` (`inline` or `attachment`) is optional on both mints. A member calling it over the API has every id checked against the bucket's `share` rule first; one refusal fails the call with no URLs.
+
+To sign a page you list, pass `signedUrls: true` to `list` (optionally `expiresInSeconds` and `disposition`); each item gains `signedUrl` and `signedUrlExpiresAt`, and `limit` is at most 100. A member must pass the `share` rule for every item on the page, or the call is `403`.
+
+```ts
+const page = await ctx.api.blobBuckets.list({ bucketId: "gallery", signedUrls: true, limit: 50 });
+```
+
+The app calls the function and shows each returned URL, as for a database feed:
+
+```swift
+struct FeedImage: Decodable, Sendable, Identifiable {
+  let blobId: String
+  let url: String
+  var id: String { blobId }
+}
+
+struct Feed: Decodable, Sendable {
+  let images: [FeedImage]
+}
+
+struct FeedView: View {
+  let client: JsBaoClient
+  @State private var images: [FeedImage] = []
+
+  var body: some View {
+    ScrollView {
+      LazyVStack {
+        ForEach(images) { image in
+          AsyncImage(url: URL(string: image.url)) { loaded in
+            loaded.resizable().scaledToFit()
+          } placeholder: {
+            ProgressView()
+          }
+        }
+      }
+    }
+    .task {
+      do {
+        let result: FunctionResult<Feed> = try await client.functions.invoke(
+          "feed-signed-urls", input: [String: String]()
+        )
+        if result.status == "completed" { images = result.output?.images ?? [] }
+      } catch {
+        images = []
+      }
+    }
+  }
+}
+```
+
+`getMetadataBatch({ bucketId, body: { blobIds } })` answers `{ items, missing }`: the `get` metadata of each id found, in order, and the ids with no blob. A member has every id checked against the `read` rule first.
 
 A blob a task run reads as input must outlive the run: a retried or replayed step re-reads the same `blobId`, and deleting the blob between attempts fails the step — and the run — with a not-found error. Don't delete such blobs from outside the run (a cancel path, another function) — put them in a bucket whose TTL tier matches their lifespan and let expiry clean them up.
 

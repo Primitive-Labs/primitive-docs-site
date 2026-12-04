@@ -54,7 +54,7 @@ The app invokes the function; it never calls a lock route itself.
     console.log(result.output?.message); // "hello Ada"
   } else {
     // "failed" — the handler threw or its output failed outputSchema — or "timeout"
-    console.error(result.status, result.error);
+    console.error(result.status, result.failure?.code, result.failure?.message);
   }
 ```
 

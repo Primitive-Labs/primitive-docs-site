@@ -51,6 +51,20 @@ Pass a `context_json` object for per-event debug data. The serialized payload is
 
 The client and server record active users, sessions, database and permission changes, and function, prompt, and integration activity.
 
+### Client-Side Auto Events
+
+All enabled by default. The client automatically emits these lifecycle events:
+
+| Action | Feature | Default | When it fires |
+|--------|---------|---------|---------------|
+| `user_active_daily` | `session` | on | First authenticated activity on a UTC day |
+| `user_returned` | `session` | on | The app becomes active (suppressed if a previous `user_returned` fired less than `minResume` ago — default 5 min) |
+| `session_end` | `_session` | on | The app moves to the background or terminates, or `destroy()` (records `duration_ms`) |
+| `sync_error` | `sync` | on | Outbound sync fails (rate-limited, default min 30s between events) |
+| `blob_upload_succeeded` | `blobs` | on | Blob upload completes |
+| `blob_upload_failed` | `blobs` | on | Blob upload fails |
+
+The Swift client sends no `blob_upload_started`, and files `session_end` under `_session` where the JavaScript client uses `session`.
 
 ### Server-Side Events
 
@@ -86,7 +100,7 @@ Function and prompt events include `duration_ms`. Prompt events also include tok
 
 ### Offline Persistence and Rate Limiting
 
-Events are buffered on the device and persisted locally while offline; persisted events are flushed automatically when the WebSocket reconnects.
+Events are buffered on the device and persisted locally, per signed-in user, while offline; persisted events are flushed automatically when the WebSocket reconnects. `logout()` sends the signed-out user's pending events while the socket is up and empties the queue; the rest stay stored for that user, or are deleted by a logout with `wipeLocal`. No event goes out under the next user to sign in, with or without a logout. Don't flush before `logout()`.
 A rate limiter caps emission at **300 events per 60-second window, with no more than 60 events in the first 10 seconds** — events over the cap are dropped silently. No special code needed.
 
 The offline buffer is persisted with a **~1 MiB** cap; when it exceeds the cap the **oldest** events are dropped.

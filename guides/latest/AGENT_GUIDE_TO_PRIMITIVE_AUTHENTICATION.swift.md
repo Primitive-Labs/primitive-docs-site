@@ -339,6 +339,29 @@ For Apple, this only resolves on **first** sign-in (`isNewUser == true`); a repe
 
 Gate the buttons on the auth config: `googleSignInAvailable` for Google — the provider enabled and this app's `ios` client entry usable — and `hasApple` for Apple (`AuthConfigInfo` also carries `appleSignInEnabled`). The starter template's `AuthModel` wraps both helpers and renders only the providers `availableProviders` reports.
 
+### Google ID-token sign-in (HTTP)
+
+For a Google ID token the app gets itself (One Tap, Android Credential Manager), two unauthenticated requests sign in. Needs Google enabled and a usable `web` client.
+
+1. `POST /app/{appId}/api/auth/google/start` (beta), no body → `{ attemptId, nonce, clientId, expiresAt }`. Request the ID token from Google with audience `clientId` (the app's `web` client) and nonce `nonce`.
+2. `POST /app/{appId}/api/auth/google/verify` (beta), `Content-Type: application/json`, body `{ attemptId, idToken }` → `{ token, user: { userId, email, name }, isNewUser, expiresAt }` plus the `rt-{appId}` refresh cookie, as `POST auth/oauth/callback` answers.
+
+| Answer | Meaning |
+|---|---|
+| 400 `Google sign-in is not enabled for this app` | Google off, or no usable `web` client (both requests) |
+| 401 `GOOGLE_SIGN_IN_ATTEMPT_INVALID` | Attempt unknown, expired (10 minutes) or already used; start again |
+| 401 `INVALID_TOKEN` | Token refused; for another client, the message names the expected `clientId` |
+| 403 | A request `Origin` the app's `[cors].allowedOrigins` does not list |
+| 415 | Body not sent as `application/json` |
+| 429 `RATE_LIMITED` | Too many starts or failed verifies from one address; `retryAfter` seconds |
+
+**Watch out when calling verify:**
+
+- An attempt signs in once. A refused token leaves it usable; a sign-in refused after the token checks out (unverified email, invite-only app) spends it.
+- A native app sends no `Origin` header. A browser page's origin must be listed in `[cors].allowedOrigins`.
+
+`primitive google-sign-in-attempts list` (beta) lists the app's unexpired attempts (`attemptId`, `createdAt`, `expiresAt`, `usedAt`), newest first; `--limit`, `--cursor` and `--json` page and script it.
+
 ---
 
 ## One Account Across Providers

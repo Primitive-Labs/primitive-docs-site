@@ -88,7 +88,7 @@ Three views read "what happened" in the shared shape: `functions logs`, `integra
       "nativeStatus": "failed",
       "durationMs": 412,
       "correlation": { "eventId": "01J…", "runId": "01J…", "userId": "01J…" },
-      "detail": { "functionKey": "summarize", "triggerKind": "cron", "runtime": "task", "errorCode": "…", "errorMessage": "…" }
+      "detail": { "functionKey": "summarize", "triggerKind": "cron", "runtime": "task", "failure": { "kind": "failed", "code": "…", "message": "…" }, "errorStack": "…" }
     }
   ],
   "hasMore": false
@@ -122,7 +122,7 @@ Outcome mapping, by source:
 - Missing or unparseable event context stays `neutral`.
 - Authorization, schema, and rate-limit refusals happen before execution and write no invocation log. Inspect the HTTP response.
 
-The `function-log` source is a server function's invocation records. Its `detail` carries `functionKey`, `configId`, `contentHash`, `triggerKind` (`http`, `webhook`, `cron`, `function`, `manual`), `runtime` (`request` or `task`), `errorCode`, `errorMessage`, `errorStack`, `stdout`, `stderr`, `truncated`, `logsUnavailable` and `contentSuppressed`; `stdout` and `stderr` are arrays of `{ t, s, line }` entries, where `t` is milliseconds after the capture began and `s` is `out` or `err`. Its `correlation` carries the record's own `eventId` (the invocation id), the `runId` of a trigger fire or task run, and the attributed `userId`. Records are kept seven days and outlive an archived function.
+The `function-log` source is a server function's invocation records. Its `detail` carries `functionKey`, `configId`, `contentHash`, `triggerKind` (`http`, `webhook`, `cron`, `function`, `manual`), `runtime` (`request` or `task`), `failure`, `errorStack`, `stdout`, `stderr`, `truncated`, `logsUnavailable` and `contentSuppressed`; `stdout` and `stderr` are arrays of `{ t, s, line }` entries, where `t` is milliseconds after the capture began and `s` is `out` or `err`. `failure` is the record's `{ kind, code?, message? }` object (`kind` is `failed`, `timeout` or `denied`), absent for a record that did not fail; a record whose text was withheld carries `{ kind }` alone. Its `correlation` carries the record's own `eventId` (the invocation id), the `runId` of a trigger fire or task run, and the attributed `userId`. Records are kept seven days and outlive an archived function.
 
 The `integration` source is one outbound call. Its `detail` carries `method`, `path`, `callSource` (`user`, `admin`, `test` or `function`), `requestBytes`, `responseBytes`, `errorCode`, `actorType`, `actorEmail` and — for a call a server function made — `functionKey`, plus `stepAttempt` for a call made inside a function's `step.do` (which run of the body, from 1; it restarts after the task pauses, exactly as the function log's attempt does). Its `correlation` carries the `traceId`, the `integrationKey`, the attributed `userId`, and the keys that say where the call came from: `stepId` for a function step, `functionId` for a server function, and `runId` for its run. A function step also carries `correlation.stepOccurrence`, which use of the step name it was (from 0), so `runId`, `stepId` and `stepOccurrence` together identify one step of the run. A call made from a request invocation has no `runId`, because a request invocation writes no run row.
 
@@ -167,7 +167,7 @@ Every REST response carries `Server-Timing: total;dur=<milliseconds>`, readable 
 
 A request that reads or writes stored files (blob upload, download, delete) adds `r2` (milliseconds summed across its file storage calls), `r2Calls` (the call count) and `r2Max` (the slowest call, named in its `desc`). A download's `r2` ends when the file is found, before its bytes are sent. A request with no storage call carries none of the three.
 
-A blob download adds `blobR2Ops` (storage calls after the access check: 1 read from storage, 0 served from the server's cache), `blobR2Ms` (their milliseconds) and `blobCacheHit` (1 from the cache). A blob another reader downloaded recently is usually a cache hit, so the first download is the slow one. A `HEAD` of a download URL adds `blobR2Ops` and `blobR2Ms`.
+A blob download, by a member or through a signed URL, adds `blobR2Ops` (storage calls after the access or token check: 1 read from storage, 0 served from the server's cache), `blobR2Ms` (their milliseconds) and `blobCacheHit` (1 from the cache). A blob another reader downloaded recently, by either kind of URL, is usually a cache hit, so the first download is the slow one. A `HEAD` of a download URL adds `blobR2Ops` and `blobR2Ms`.
 
 `client.db3.create` / `getOrCreateWithAlias` and alias lookups add one entry per step that ran — `db3Lookup`, `db3Install`, `db3Begin`, `db3Row` — so a slow create shows which step took the time. A create also reports the new database's first request: `db3Room<Stage>` entries for the stages it timed (`db3RoomRead`, `db3RoomTables`, `db3RoomJudge`, ...) and `db3RoomResidual` for the part it could not time (startup and transport).
 

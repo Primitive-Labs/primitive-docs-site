@@ -120,7 +120,7 @@ Every event (auto or custom) gets these populated automatically:
 
 ### Offline Persistence and Rate Limiting
 
-Events are buffered on the device and persisted locally while offline; persisted events are flushed automatically when the WebSocket reconnects.
+Events are buffered on the device and persisted locally, per signed-in user, while offline; persisted events are flushed automatically when the WebSocket reconnects. `logout()` sends the signed-out user's pending events while the socket is up and empties the queue; the rest stay stored for that user, or are deleted by a logout with `wipeLocal`. No event goes out under the next user to sign in, with or without a logout. Don't flush before `logout()`.
 A rate limiter caps emission at **300 events/minute with a 60-token burst** — events over the cap are dropped silently. No special code needed.
 
 The offline buffer is persisted with a **~1 MiB** cap; when it exceeds the cap the **oldest** events are dropped.

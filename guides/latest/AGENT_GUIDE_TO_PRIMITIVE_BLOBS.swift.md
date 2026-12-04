@@ -71,6 +71,20 @@ Up to 500 ids in one request. An id that is not a blob of the database is skippe
   let result = try await client.db3.blobs(db3Id).deleteBatch(blobIds: blobIds)
 ```
 
+### Signed URLs
+
+`getSignedUrls` mints up to 100 URLs in one request. Each opens its blob with no credential until it expires: for a reader who holds no grant on the database, or an element that cannot send auth. Whoever can read the database can mint.
+
+```swift
+  let signed = try await client.db3.blobs(db3Id)
+    .getSignedUrls(blobIds: blobIds, expiresInSeconds: 600, disposition: .attachment)
+
+  let links = signed.items.map { ($0.blobId, $0.url) }
+  // signed.missing: the ids that are not an uploaded blob of the database
+```
+
+It answers `{ items: [{ blobId, url, token }], missing, expiresAt, expiresInSeconds }`: a URL for each uploaded blob, in order (a repeated id once per occurrence), and every other id in `missing`. `expiresInSeconds` is 30 to 86,400 (default 300) and `disposition` is `inline` or `attachment`; a value out of range is `400 SIGNED_URL_OPTIONS_INVALID`, never clamped. The call is one request and is never queued offline. Nothing it answers is kept on the device, and a file loaded through a URL is not cached by the client: use `read` or `prefetch` for an offline copy.
+
 ## Overview
 
 Anyone who can read the database can list and download its blobs; anyone who can write it can upload or delete them. A database with sync turned off is read and written only by app admins and server functions, and the same holds for its blobs. Uploaded files queue when offline and downloaded files can be cached locally.
@@ -158,10 +172,10 @@ let payload = try await blobs.read(blobId: blobId, as: MyCodable.self)
 
 The database blob download endpoint supports two HTTP behaviors useful when streaming media or revalidating cached bytes:
 
-- **Range requests.** Send `Range: bytes=START-END` and the server replies with `206 Partial Content` and the requested slice. Out-of-range requests return `416`. This is what media players use to seek; you usually don't issue these manually, but if you build a custom player it works as expected.
+- **Range requests.** Send `Range: bytes=START-END` (or `bytes=START-`) and the server replies with `206 Partial Content` and the requested slice. A start at or past the end returns `416`; any other form (a suffix `bytes=-N`, several ranges) returns the whole blob with `200`. This is what media players use to seek; you usually don't issue these manually, but if you build a custom player it works as expected.
 - **Conditional GET.** The server emits an `ETag` (the blob's sha256). Send `If-None-Match: <etag>` on subsequent requests and the server returns `304 Not Modified` with no body when the bytes are unchanged.
 
-Both behaviors are on the database blob path only. Bucket blobs go through signed URLs straight to the object store, which has its own range/etag semantics handled by the storage layer.
+Signed URLs of both kinds (database and bucket blobs) answer `Range` and `If-None-Match` the same way, and `If-Range` other than the current tag gets the whole blob with `200`. A signed URL opens only the bytes it was minted for: once the blob is replaced it answers `403 SIGNED_URL_INVALID`, so a resumed download never mixes two files.
 
 ---
 
@@ -275,48 +289,97 @@ With an image library (Kingfisher, Nuke), send `blobs.downloadRequest(blobId:dis
 
 ## From a server function
 
-A server function uploads a database blob with `ctx.api.db3.blobs.upload`: `db3Id`, a `blobId` it mints (a ULID), `"X-Blob-Filename"`, `"X-Blob-Size"` (the byte length), `"X-Blob-Sha256"` (the base64 SHA-256 of the bytes), `body`, and the media type in `"Content-Type"`. `ctx.api.db3.blobs.list` (one page; `limit` 1 to 100 and `cursor`, the previous page's `nextCursor`) and `get` read its metadata, `ctx.api.db3.blobs.download` returns its bytes as a `Uint8Array`, `ctx.api.db3.blobs.delete` removes it, and `ctx.api.db3.blobs.deleteBatch({ db3Id, body: { blobIds } })` removes up to 500 in one call. A function reaches the blobs of a database with sync turned off the same way.
+A server function stores a file with `ctx.api.db3.blobs.uploadFile({ db3Id, bytes, filename, contentType })`: it mints the `blobId` (a ULID) unless given one, computes the size and base64 SHA-256, and answers the blob's metadata (`blobId`, `filename`, `contentType`, `numBytes`, `sha256`, `createdBy`, `createdAt`, `etag`, `status`, `bytesTransferred`). `bytes` is a `Uint8Array`, an `ArrayBuffer` or a string. The same `blobId` and bytes again answer `bytesTransferred: 0`. `uploader` (a member's user id) stores the blob as that member's: their `createdBy`, their storage.
 
 ```ts
-await ctx.api.db3.blobs.upload({
-  db3Id, blobId,
-  "X-Blob-Filename": "receipt.png",
-  "X-Blob-Size": bytes.byteLength,
-  "X-Blob-Sha256": sha256Base64,
-  "Content-Type": "image/png",
-  body: bytes,
-});
+const blob = await ctx.api.db3.blobs.uploadFile({ db3Id, bytes, filename: "receipt.png", contentType: "image/png" });
 ```
 
-Name the type: without `"Content-Type"` the blob is stored as `application/octet-stream`, and an agent session message's `files` accepts only images and PDFs.
+`uploadFile` calls `ctx.api.db3.blobs.upload`, which takes `db3Id`, a `blobId`, `"X-Blob-Filename"`, `"X-Blob-Size"` (the byte length), `"X-Blob-Sha256"` (the base64 SHA-256 of the bytes), `body`, the media type in `"Content-Type"` and, optionally, `"X-Blob-Uploader"`. `ctx.api.db3.blobs.list` (one page; `limit` 1 to 100 and `cursor`, the previous page's `nextCursor`) and `get` read its metadata, `ctx.api.db3.blobs.download` returns its bytes as a `Uint8Array`, `ctx.api.db3.blobs.delete` removes it, and `ctx.api.db3.blobs.deleteBatch({ db3Id, body: { blobIds } })` removes up to 500 in one call. A function reaches the blobs of a database with sync turned off the same way.
+
+Name the type: without `"Content-Type"` on `upload` the blob is stored as `application/octet-stream`, and an agent session message's `files` accepts only images and PDFs.
+
+Only a server function names an uploader: any other caller sending `X-Blob-Uploader` is `403 UPLOADER_FUNCTION_ONLY`, a signed-out run `403 FUNCTION_SIGNED_OUT_REFUSED`, a run an agent drives naming anyone but its caller `403 SUBJECT_USER_FORBIDDEN`. A non-member is `404 SUBJECT_USER_NOT_FOUND`, a malformed id (the empty string included) `400 SUBJECT_USER_INVALID`.
 
 ### Signed URLs for readers without access
 
-To show a database's images to readers who hold no grant on it (a feed from a database the app holds), the function mints signed URLs with `ctx.api.db3.blobs.getSignedUrls`, up to 100 per call, and the page puts each `url` in an `<img>`. The URL is the only credential.
+To show a database's images to readers who hold no grant on it (a feed from a database the app holds), the function lists the blobs with `signedUrls: true` and the page puts each item's `signedUrl` in an `<img>`. The URL is the only credential.
+
+```ts
+const { items } = await ctx.api.db3.blobs.list({ db3Id, signedUrls: true, expiresInSeconds: 600 });
+return { images: items.map(({ blobId, signedUrl }) => ({ blobId, url: signedUrl })) };
+```
+
+The app calls the function and shows each returned URL:
+
+```swift
+struct FeedImage: Decodable, Sendable, Identifiable {
+  let blobId: String
+  let url: String
+  var id: String { blobId }
+}
+
+struct Feed: Decodable, Sendable {
+  let images: [FeedImage]
+}
+
+struct FeedView: View {
+  let client: JsBaoClient
+  @State private var images: [FeedImage] = []
+
+  var body: some View {
+    ScrollView {
+      LazyVStack {
+        ForEach(images) { image in
+          AsyncImage(url: URL(string: image.url)) { loaded in
+            loaded.resizable().scaledToFit()
+          } placeholder: {
+            ProgressView()
+          }
+        }
+      }
+    }
+    .task {
+      do {
+        let result: FunctionResult<Feed> = try await client.functions.invoke(
+          "feed-signed-urls", input: [String: String]()
+        )
+        if result.status == "completed" { images = result.output?.images ?? [] }
+      } catch {
+        images = []
+      }
+    }
+  }
+}
+```
+
+Each item gains `signedUrl` and `signedUrlExpiresAt` (unix seconds); `expiresInSeconds` and `disposition` apply to the whole page. To sign ids you already hold, `ctx.api.db3.blobs.getSignedUrls` signs up to 100 per call:
 
 ```ts
 const { items, expiresAt } = await ctx.api.db3.blobs.getSignedUrls({
   db3Id,
-  body: { blobIds: images.map((blob) => blob.blobId), expiresInSeconds: 600 },
+  body: { blobIds, expiresInSeconds: 600, disposition: "attachment" },
 });
-return { images: items.map(({ blobId, url }) => ({ blobId, url })), expiresAt };
 ```
 
 | Argument | Values |
 |---|---|
-| `body.blobIds` | 0 to 100 blob ids (ULIDs); one item each, in order, duplicates included |
+| `body.blobIds` | 0 to 100 blob ids (ULIDs); one item per uploaded blob of the database, in order, duplicates included |
 | `body.expiresInSeconds` | integer, 30 to 86,400; default 300; at most 3,600 in a run a signed-out caller started |
+| `body.disposition` | optional: `attachment` always downloads; `inline` renders only `image/*` other than SVG, `audio/*` and `video/*`; absent, those render and the rest download |
 | `userId` | optional: judge the call by this member's read access alone |
 
-It answers `{ items: [{ blobId, url, token }], expiresAt, expiresInSeconds }`. Whoever can download the database's blobs can mint: an app owner or admin, a member who can read the database, a server function. Minting reads no blob: a URL for an id that is not an uploaded blob of the database answers `404` when loaded. A loaded URL answers the stored `Content-Type`, `Content-Disposition: inline` for `image/*` other than SVG, `audio/*` and `video/*` (`attachment` otherwise), and `Cache-Control: private, max-age=<seconds until expiry>`.
+It answers `{ items: [{ blobId, url, token }], missing, expiresAt, expiresInSeconds }`; every id that is not an uploaded blob of the database gets no URL and is listed in `missing`. Whoever can download the database's blobs can mint: an app owner or admin, a member who can read the database, a server function. A loaded URL answers the stored `Content-Type`, the minted disposition, `Range` (`206`, `416` past the end), and `Cache-Control: private, max-age=<seconds until expiry>`. A stored type that is not exactly one media type always downloads.
 
-For bucket blobs, `ctx.api.blobBuckets.getSignedUrls({ bucketId, body: { blobIds, expiresInSeconds } })` mints up to 100 of `getSignedUrl`'s URLs in one call; it answers `items` for the ids that have a blob and `missing` for those that do not. Each mint is one request, whatever the count.
+`ctx.api.db3.blobs.getMetadataBatch({ db3Id, body: { blobIds } })` reads up to 100 blobs' metadata in one request and answers `{ items, missing }`: the `get` answer of each blob found, in order, and every other id.
+
+For bucket blobs, `ctx.api.blobBuckets.getSignedUrls({ bucketId, body: { blobIds, expiresInSeconds, disposition } })` mints up to 100 of `getSignedUrl`'s URLs in one call; it answers `items` for the ids that have a blob and `missing` for those that do not. `list` and `getMetadataBatch` take the same options on buckets. Each call is one request, whatever the count.
 
 **Gotchas**
 
 - A URL works for anyone holding it until it expires. Deleting the blob or the database makes the server refuse it at once (`404`), but a browser that loaded it may show its cached copy until expiry. Mint a short `expiresInSeconds` when a deleted image must disappear quickly.
 - Removing a member's grant does not void URLs already minted.
-- A value outside its range is `SIGNED_URL_OPTIONS_INVALID` (`details.field` names it), never clamped. A loaded URL past its expiry is `403 SIGNED_URL_EXPIRED`; an altered one, or one used for another blob, `403 SIGNED_URL_INVALID`.
+- A value outside its range is `SIGNED_URL_OPTIONS_INVALID` (`details.field` names it), never clamped. A loaded URL past its expiry is `403 SIGNED_URL_EXPIRED`; an altered one, one used for another blob, or one minted before the blob was deleted and uploaded again under its id, `403 SIGNED_URL_INVALID`. Mint again after a re-upload.
 - The byte read is `ctx.api.db3.blobs.download` (likewise `ctx.api.agentSessions.attachments.download`). It returns bytes, not a URL; the clients' `downloadUrl` is what returns a URL.
 
 

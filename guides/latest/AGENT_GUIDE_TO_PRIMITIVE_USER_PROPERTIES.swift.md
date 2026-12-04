@@ -28,7 +28,7 @@ primitive config push --only user-properties
 primitive user-properties get             # active version, fields, unique constraints
 ```
 
-Same field grammar as a [database type](AGENT_GUIDE_TO_PRIMITIVE_DATABASES.md#types), no `[models.*]` level, plus `client` (see [The client table](#the-client-table)). Never on a property: `required` (absence is the unset state), `auto_assign`, `auto_stamp`, `vector`. A unique field never carries a `default` and a push refusing it a writable `client` (`self-write`/`self-write-members`). A field's **type is fixed at declaration, and `unique` can't be added later** — either change is refused at push, naming the field; declare a new field and copy the values into it with a [walk](AGENT_GUIDE_TO_PRIMITIVE_SERVER_FUNCTIONS.md#walking-every-user) instead. Removing a field keeps stored values but stops serving them; redeclaring the same name with its original type picks them back up.
+Same field grammar as a [database type](AGENT_GUIDE_TO_PRIMITIVE_DATABASES.md#types), no `[models.*]` level, plus `client` (see [The client table](#the-client-table)). Never on a property: `required` (absence is the unset state), `auto_assign`, `auto_stamp`, `vector`. A unique field never carries a `default` and a push refusing it a writable `client` (`self-write`/`self-write-members`). A field's **type is fixed at declaration, and `unique` can't be added later** — either change is refused at push, naming the field; declare a new field and [copy the values into it](#copy-a-property-into-a-new-one) instead. Removing a field keeps stored values but stops serving them; redeclaring the same name with its original type picks them back up.
 
 Caps (per app, raise with `primitive users index limits --max-fields/--max-unique/--max-indexed/--max-bytes`): 100 fields, 10 unique fields+constraints combined, 10 indexed fields, 16 KB stored per user.
 
@@ -58,6 +58,37 @@ Two calls patching different fields of the same user both land, concurrently. A 
 | `USER_PROPERTY_NOT_CLIENT_WRITABLE` | A client session named a field not `self-write`/`self-write-members` |
 
 `auth.userProperties()` and `auth.users.get`/`getBy` read the same way inside `authorize` — see the [Access Control guide](AGENT_GUIDE_TO_PRIMITIVE_ACCESS_CONTROL.md#auth-context-read-only).
+
+## Copy a property into a new one
+
+A field's type is fixed at declaration, and `unique` can't be added later (see above). To change either, declare a new field, push it, and copy every user's value into it with a batch function run as a [walk](AGENT_GUIDE_TO_PRIMITIVE_SERVER_FUNCTIONS.md#walking-every-user). The function declares no `inputSchema` — it reads the batch's ids from `ctx.trigger.userIds` and the walk's `input` from `ctx.trigger.input`:
+
+```ts
+// functions/copy-user-property.ts — authorize: allowCallers({ usersBatch: true })
+// input: { from: string, to: string } — the old field, the new one
+for (const userId of ctx.trigger.userIds) {
+  const row = (await ctx.users.get(userId))?.properties ?? {}; // the user's own properties, no metadata category involved
+  if (!Object.hasOwn(row, from)) { skipped++; continue; }
+  try {
+    await ctx.users.setProperties(userId, { [to]: valueFor(to, row[from]) }); // valueFor returns raw unchanged
+    copied++;
+  } catch (error) {
+    const code = (error as PrimitivePlatformError).errorCode;
+    if (code === "USER_PROPERTY_UNIQUE_CONFLICT" || code === "USER_PROPERTY_INVALID") refused.push({ userId, code });
+    else throw code ? new Error(`${code}: ${(error as Error).message}`) : error; // fails the batch
+  }
+}
+// the batch returns { copied, skipped, refused }
+```
+
+```bash
+primitive users walk start --function copy-user-property --key copy-seat-count-1 --input '{"from":"seatCountText","to":"seatCount"}' --wait
+```
+
+- Convert in `valueFor`, because a field keeps its type and a copy without conversion refuses every user whose value doesn't already fit it. For example, `Number(raw)` for text into a number when `Number.isFinite` holds for the result (a non-finite number is sent as `null` and clears the field instead), or `[raw]` for a scalar into a stringset. Return what you can't convert unchanged, so the write refuses it into `refused`.
+- A unique target lists each conflicting user under `refused`; the walk itself still completes.
+- A completed walk copied everyone not under `refused`. Sum the `refused` lists from the batch runs (`primitive functions runs <function-id> --json`) before treating the copy as done.
+- Every write is a merge-patch of the user's current properties, so a rerun under a new `key` is safe and picks up changed rows.
 
 ## Lookup by a unique value
 
@@ -159,6 +190,6 @@ See [Admin access](AGENT_GUIDE_TO_PRIMITIVE_CONFIGURATION.md#admin-access-scopes
 
 - **A patch and null are different things.** `setProperties`/`me.update` merge: an omitted field is untouched, an explicit `null` clears it back to its default. Don't send `{}` meaning "no change" if you actually meant to clear something — name it with `null`.
 - **A unique field's write refusal is a push-time rule, not a runtime check.** You cannot declare `unique = true` with `client = "self-write"` in the first place; the push itself is refused.
-- **Changing a field's type, or making it unique, isn't an edit.** Declare a new field under a new name and copy the values with a [walk](AGENT_GUIDE_TO_PRIMITIVE_SERVER_FUNCTIONS.md#walking-every-user). Removing `unique` is an edit, but it can't be put back on that name.
+- **Changing a field's type, or making it unique, isn't an edit.** Declare a new field under a new name and [copy the values](#copy-a-property-into-a-new-one). Removing `unique` is an edit, but it can't be put back on that name.
 - **A condition can't see membership.** `role`, `status`, `addedAt` and friends live on the membership row, not `properties`; read them in the function instead of putting them in `condition`.
 - **`getBy`/`get` are not what `query` reads.** A property you just wrote is visible immediately to `get`/`getBy`, but `query`/`count`/`aggregate` can lag by seconds — don't poll `query` right after a write expecting it there instantly.
