@@ -97,6 +97,9 @@ a version. It preserves authored sources for `config pull`.
   declaration file push no longer writes, and push refuses a function source
   that imports one (also under `--dry-run` and `--no-typecheck`), naming
   `./primitive` and the namespace.
+- A closed object schema with no properties types as `Record<string, never>`,
+  and an agent with no client tools or events gets `Record<never, never>` maps,
+  so generated files pass `@typescript-eslint/no-empty-object-type`.
 - Push executes module-level code while collecting the manifest; only push a
   tree you trust to run locally.
 - The server loads each new version once with no network and no credentials.
@@ -1016,15 +1019,11 @@ Gotchas:
 
 ## Reading and writing user properties
 
-`ctx.users.get(userId)` → member with [declared properties](AGENT_GUIDE_TO_PRIMITIVE_USER_PROPERTIES.md), defaults applied, `null` if not a member. `ctx.users.getBy(name, value)` → the member holding a unique property's value or a named constraint's values (array in declared order, or object by field name), `null` if none.
-
-`ctx.users.setProperties(userId, patch, options?)` merge-patches (`null` clears to default); `addToSet`/`removeFromSet` touch one `stringset` field. `options.condition` is a records-query filter over `properties.*` plus `userId`/`email`/`name`/`avatarUrl` (not `role`/`status`), checked inside the write:
+`ctx.users.get(userId)`, `getBy(name, value)`, `setProperties(userId, patch, options?)`, and `addToSet`/`removeFromSet` read and write a member's [declared properties](AGENT_GUIDE_TO_PRIMITIVE_USER_PROPERTIES.md#read-and-write-from-a-function) — the merge-patch semantics, the `condition` filter grammar and the full `errorCode` table live there:
 
 ```ts
 await ctx.users.setProperties(userId, { plan: "pro" }, { condition: { "properties.plan": "free" } });
 ```
-
-Throws `PrimitivePlatformError`; branch on its `errorCode`: `USER_PROPERTY_UNKNOWN`, `USER_PROPERTY_INVALID`, `USER_PROPERTY_UNIQUE_CONFLICT`, `USER_PROPERTY_CONDITION_FAILED`, `USER_PROPERTY_NOT_CLIENT_WRITABLE` (client sessions only — a function may always write a declared field). Two calls patching different fields of the same user both land concurrently.
 
 `ctx.users.list(options?)`/`iterate(options?)` page the roster directly (`limit` ≤100, `cursor`; `iterate` is `list` as an `AsyncIterable`, for a request function or a single-slice loop only — a durable loop still takes its own pages inside `step.do` with an explicit cursor). Both keep working, take no filter, and are soft-deprecated: prefer `ctx.users.query` to filter/sort/page up to 1,000, and [`ctx.users.forEachBatch`](#walking-every-user) to run a function over every match instead of paging by hand.
 
@@ -1056,6 +1055,11 @@ unchecked.
 Direct internet `fetch` calls are denied. Missing capabilities return
 `FUNCTION_INTEGRATION_GRANT_MISSING`, `FUNCTION_SECRET_GRANT_MISSING`, or
 `FUNCTION_HIGH_BLAST_GRANT_MISSING`.
+
+A refused call rejects with a `PrimitivePlatformError` (`status`, `errorCode`,
+`details`). A share past a sharing limit is a `ShareLimitError` with
+`errorCode: "SHARE_LIMIT"` and `details: { limit, max, count }` — see the
+[Databases guide](AGENT_GUIDE_TO_PRIMITIVE_DATABASES.md#sharing-limits).
 
 A single `$in` or `$nin` list is limited to 1 000 values
 (`QUERY_IN_LIST_TOO_LARGE`). How to split a longer list depends on the
@@ -1290,7 +1294,7 @@ The handle's contract:
 - **Untyped and as a member.** `ctx.db3(id)` with no type opens a database created without one (`.model("<key>")` over untyped rows); `ctx.db3(id, type, { asUser: userId })` judges every call by that member's grant instead of the app's authority (a sync-off database refuses them; naming anyone but the caller needs `users:actAsAny`).
 - **Verbs:** `get`, `query`, `count`, `aggregate`, `save`, `patch`, `delete`, `increment`, `batch`, `batchRead`, `deleteWhere`, `patchWhere`. `deleteWhere({ filter, limit?, cursor?, requestId? })` and `patchWhere({ filter, data, ... })` change up to 1,000 records matching a filter per call as one write, answering `{ changed, hasMore, nextCursor?, cutBy?, lsn }`; loop passing `nextCursor` back as `cursor` until `hasMore` is false ([Databases guide](AGENT_GUIDE_TO_PRIMITIVE_DATABASES.md#changing-every-record-that-matches-a-filter)). `ctx.db3(id, type).batch([...])` spans models, each op naming its `model`, and may carry reads among its writes; `batchRead([...])` answers several reads from one state of the database. To read or write several databases in one request, build each one's request with `batchRequest` / `batchReadRequest` (same arguments as `batch` / `batchRead`; nothing is sent) and pass up to 10, each on a different database, to `ctx.db3.parallel([...])`: one `{ status, ok, body }` per request, in order, typed by its handle ([Databases guide](AGENT_GUIDE_TO_PRIMITIVE_DATABASES.md#several-databases-in-one-call)). Each result of `batchRead`, and of a batch's `reads` (in op order, writes skipped), is typed by the read at its position: after `if (r.ok)` a `query` read's `items` are that model's rows, a `count` read has `count`, an `aggregate` read `result`. Read rows without a cast; a field the model doesn't declare, or a cast to an unrelated row type, fails the push typecheck.
 - **Only some fields.** `query({ projection: { title: 1, status: 1 } })` answers rows of `id`, `type`, `title` and `status`, typed to them; `{ notes: 0 }` answers every field but `notes`. A field the model doesn't declare, a mix of `1` and `0`, or `id: 0` fails the push typecheck, and reading a field the projection left out does too. In a literal `batchRead`/`batch` list each `query` read takes its own `projection`, checked against its own model and narrowing its result; a `count`, `aggregate` or write op takes none. A projection whose keys aren't known at compile time (a `Db3Projection` variable, a list that isn't a literal) types rows with `id` and every other field optional. `auth.db3(id, type).model(m).query()` in `authorize` takes it too. Gotcha: a projected page can hold more records than a whole-record page (the 8 MiB page limit counts answered rows), so loop on `hasMore` rather than comparing page sizes.
-- **Refusals reject:** `DB3_NOT_FOUND` (404, `db3Id` names no database in the app, or one that was deleted — `get` on a missing record answers `null` instead), `DB3_CONDITION_NOT_MET` (409, a failed `condition`; the condition is judged first, so a `patch` or `delete` with a `condition` on a missing record is this 409, with `details.current.row` `null`), `DB3_RECORD_NOT_FOUND` (404, a `patch` without a `condition` on a missing record, or an `increment` on a missing record with or without one; nothing is created), `DB3_TRIGGER_REFUSED` (409, a type rule's `refuse`; its code in `details.reason`), `DB3_MODEL_NOT_DECLARED` (400, a model the type does not declare). A `delete` of a missing record without a `condition` is a no-op, not a refusal. Two refusals answer 409, so branch on `code`, never on status.
+- **Refusals reject:** `DB3_NOT_FOUND` (404, `db3Id` names no database in the app, or one that was deleted — `get` on a missing record answers `null` instead), `DB3_CONDITION_NOT_MET` (409, a failed condition, or a conditional patch or delete on a missing record), `DB3_RECORD_NOT_FOUND` (404, a patch without a condition, or any increment, on a missing record) — see [Databases guide](AGENT_GUIDE_TO_PRIMITIVE_DATABASES.md#writes) for the full refusal contract — `DB3_TRIGGER_REFUSED` (409, a type rule's `refuse`; its code in `details.reason`), `DB3_MODEL_NOT_DECLARED` (400, a model the type does not declare). Two refusals answer 409, so branch on `code`, never on status.
 - **Retries:** a write that timed out may have applied; resend it with the same `requestId` and it applies once.
 - **Paging:** `query` answers 100 records when `limit` is omitted and takes a `limit` up to 10,000 (larger is refused, never clamped); a page stops before 8 MiB of records. Loop on `hasMore`, passing `nextCursor` back as `cursor` with the same `sort`.
 - **Includes:** `include` nests up to 3 levels; a `hasMany` include reads at most 1,000 related records per request (`DB3_PAGE_TOO_LARGE` past either budget).
@@ -1303,7 +1307,7 @@ The handle's contract:
 | `boolean` | `$eq`, `$ne`, `$in`, `$nin`, `$exists` |
 | `date` | `$eq`, `$ne`, `$in`, `$nin`, `$exists`, `$gt`, `$gte`, `$lt`, `$lte` |
 | `id` | `$eq`, `$ne`, `$in`, `$nin`, `$exists`, `$gt`, `$gte`, `$lt`, `$lte` |
-| `stringset` | `$exists`, `$startsWith`, `$endsWith`, `$containsText`, `$contains`, `$all`, `$size` |
+| `stringset` | `$exists`, `$startsWith`, `$endsWith`, `$containsText`, `$contains`, `$notContains`, `$all`, `$size` |
 | `vector` | `$exists` |
 | `geo` | `$exists`, `$geoWithin` |
 
@@ -1476,13 +1480,31 @@ cron entry's name):
 type = "orders"                        # the db3 type to watch; at most ten per function, each named once
 models = ["Order"]                     # optional: a batch must change at least one listed model
 writers = ["user", "function"]         # optional: the batch's writer kind must be listed
+skip.self = true                       # optional: leave out what this function, and what its trigger runs start, wrote
 ```
 
-Each batch of writes a database of that type accepts — a device's synced writes, a function's or the CLI's records call — starts one task run. A bulk load starts none. The batch is the `db3` arm of `ctx.trigger`: `{ kind: "db3", db3Id, type, triggerId, from, to, principal, writer, changes: [{ l, model, id, kind }] }` (`principal` is the writer or `null`; `l` is that change's log number, within `from`..`to`; `kind` is `create`, `update` or `delete`): keys, not values — read records through `ctx.db3(ctx.trigger.db3Id, ctx.trigger.type)`.
+Each batch of writes a database of that type accepts — a device's synced writes, a function's or the CLI's records call — starts one task run. A bulk load starts none. The batch is the `db3` arm of `ctx.trigger`: `{ kind: "db3", db3Id, type, triggerId, from, to, principal, writer, origin, changes: [{ l, model, id, kind }] }` (`principal` is the writer or `null`; `l` is that change's log number, within `from`..`to`; `kind` is `create`, `update` or `delete`): keys, not values — read records through `ctx.db3(ctx.trigger.db3Id, ctx.trigger.type)`.
 
-`ctx.trigger.writer` is the batch's writer kind, as hook rules read `user.writer`: `"user"` (a device, a records call with a member's or admin's token, a function acting `asUser`), `"function"` (a function a signed-in user invoked, and its nested starts), `"system"` (a cron fire, a webhook, a db3 trigger run, `--as system`).
+`ctx.trigger.writer` is the batch's writer kind, `"user"`, `"function"` or `"system"`, as hook rules read `user.writer`, and `ctx.trigger.origin` is `{ function, db3TriggerId }`: the key of the function whose code made the write, and the db3 trigger whose run made it, directly or through a function it started with `ctx.functions.start` at any depth (`null` when none). `origin.db3TriggerId === ctx.trigger.triggerId` means this trigger's own run caused the batch. Every write operation (save, patch, delete, increment, delete or patch by filter, batch) reports the same values for its path:
 
-`models` and `writers` are optional, each a non-empty list (`models` at most 50, names matched exactly); with both, a batch must pass both, and with neither every batch starts a run. A batch that passes starts one run with all of its changes; one an entry leaves out starts nothing — no run, no `trigger.fire` usage, no rate slot. `config push` refuses an unknown writer kind and a model the type does not declare (`[type] models` shared models count; a model the same push adds to the type is accepted; a type the app does not hold is not checked). `functions get` shows `models` and `writers` (`all` when absent). A changed filter takes effect within 30 seconds. The run's input is `{}`: write `input: []` and no `inputSchema`. The run is keyed under the database id and has no caller. Admit the door in `authorize` with `allowCallers({ db3: true })`; `auth.trigger` carries the same changes.
+| Write path | `writer` | `origin.function` | `origin.db3TriggerId` |
+| --- | --- | --- | --- |
+| A device's synced writes | `"user"` | `null` | `null` |
+| A records call with a member's or admin's token | `"user"` | `null` | `null` |
+| A function acting `asUser` | `"user"` | the function | as for the function's other writes |
+| A function a signed-in user invoked, and its nested starts | `"function"` | the function | `null` |
+| A cron fire, a webhook, `--as system` | `"system"` | the function | `null` |
+| A db3 trigger run, and every function it starts | `"system"` | the function | that trigger |
+
+`models`, `writers` and `skip` are optional. A batch starts a run when `models` accepts it (at least one change to a listed model; at most 50, names matched exactly), `writers` accepts it (its writer kind is listed), and no `skip` member matches it. With none of them every batch starts a run. A batch that passes starts one run with all of its changes; one an entry leaves out starts nothing — no run, no `trigger.fire` usage, no rate slot. `skip` leaves out by origin, and any one member is enough:
+
+| Member | Leaves out a batch when |
+| --- | --- |
+| `skip.self = true` | this function's code wrote it, or it was written in a chain a run of one of this function's db3 triggers started, including an entry since removed |
+| `skip.db3Triggers = true` | any db3 trigger's run, or a function such a run started, wrote it |
+| `skip.functions = ["<key>"]` | a listed function's code wrote it (at most 20 keys); a function a listed one starts is not listed |
+
+`config push` refuses an unknown writer kind, a malformed `skip`, and a model the type does not declare (`[type] models` shared models count; a model the same push adds to the type is accepted; a type the app does not hold is not checked). A `skip.functions` key no function has is accepted with a warning at push and in `functions get`, and matches once a function with it is pushed. `functions get` shows `models`, `writers` (`all` when absent) and `skip` (`-`). A changed filter takes effect within 30 seconds. The run's input is `{}`: write `input: []` and no `inputSchema`. The run is keyed under the database id and has no caller. Admit the door in `authorize` with `allowCallers({ db3: true })`; `auth.trigger` carries the same changes and origin.
 
 ```ts
 import { allowCallers, assertTrigger, defineFunction } from "primitive-functions";
@@ -1503,7 +1525,24 @@ export default defineFunction("order-placed", {
 
 In a keyed `defineFunction`, `change.model` is the watched types' model names (`Db3Trigger<K>`, `Db3Change`, `Db3ChangeKind`); with two watched types, check `ctx.trigger.type` first. A change to a type the active version no longer watches is dropped `DB3_TYPE_NOT_WATCHED`.
 
-- **A watcher that writes the database it watches re-triggers itself**, bounded only by `ratePerMinute`. Its own writes are `"system"`: declare `writers = ["user", "function"]` to skip them.
+A trigger that derives rows into a model it also watches, while a webhook-started pipeline writes the source rows, skips only its own writes:
+
+```toml
+[[function.triggers.db3]]
+type = "ledger"
+models = ["Txn", "MonthSummary"]
+skip.self = true                       # its own MonthSummary writes, and its helpers', start nothing
+```
+
+A function that removes rows in bulk is listed, so its batches start no run, while a member's edits still do:
+
+```toml
+[[function.triggers.db3]]
+type = "ledger"
+skip.functions = ["remove-account"]
+```
+
+- **A watcher that writes the database it watches re-triggers itself**, bounded only by `ratePerMinute`. Declare `skip.self = true`; `writers` cannot tell its writes from a cron's or a webhook's, which are `"system"` too.
 
 ### Webhook verification schemes
 
@@ -1601,7 +1640,7 @@ primitive functions logs <function-id> --run <run-id>
 primitive functions runs steps <function-id> <run-id>
 ```
 
-Logs include output, errors, version, and timing, with step and attempt labels
+Logs include output, errors, duration, version, and timing, with step and attempt labels
 where applicable. The attempt counts body runs since the task last paused and
 restarts at 1 after a pause; integration calls made in the body carry the same
 attempt. Owners and admins can read them for seven days.
@@ -1609,9 +1648,12 @@ attempt. Owners and admins can read them for seven days.
 A shortened record ends with
 `… truncated: the platform's per-record cap dropped later lines`.
 
-A record can carry `timing`: the phases of `durationMs` the platform measured,
+A record carries `timing`: the phases of `durationMs` the platform measured,
 in whole milliseconds, each omitted when it could not be measured. The phases
-present add up to `durationMs`.
+present add up to `durationMs`. HTTP calls (member, signed out, system), agent
+tool calls and context/history hooks, webhook deliveries and task slices all
+record them. A webhook record starts when the delivery arrives, so it includes
+input validation and `authorize`; a `denied` record has `authorizeMs` only.
 
 - `waitMs`: request arrival to the function starting to load (lookup, access
   check, input schema, rate limit); on a task record, the record's start to
@@ -1632,11 +1674,20 @@ The time to send the answer comes after the record and is not in it.
 `functions logs --invocation` and `--run` print a one-line summary;
 `--json` carries the block under `detail.timing`.
 
+A task run carries `executionStartedAt` (when its first slice began, an ISO
+string) and `queueDelayMs` (the wait from `startedAt`). `functions runs` shows
+it as QUEUED. Both are `null` on a request-runtime run and when the first
+slice is not known. `functions runs` and the single-run reads show them while
+the run is running; the app runs list fills them in once the run settles.
+
 - Pre-execution refusals have no invocation log; inspect the HTTP error. An
   `authorize` denial is different: it writes no run row, but the call's
   invocation log records it `denied`.
 - Task logs contain output from the finishing slice. Output before earlier
   pauses is unavailable. Store important progress as data.
+- If a run's first slice could not record its start and the run resumes in a
+  new slice, `queueDelayMs` counts from that slice, so it includes the earlier
+  work and the wait. Treat a long delay on a run that slept as approximate.
 - Never log credentials. Redaction cannot recognize transformed values;
   missing declared secrets suppress log content entirely.
 

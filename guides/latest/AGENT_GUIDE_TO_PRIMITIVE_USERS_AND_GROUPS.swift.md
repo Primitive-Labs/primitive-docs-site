@@ -1,6 +1,6 @@
 # Users, Groups, and Access Control in Primitive
 
-Primitive manages user identity and profiles. Use groups to model teams, roles, and relationships, then check membership in a function's `authorize`, a rule set, or a metadata rule.
+Primitive manages user identity and profiles. Use groups to model teams, roles, and relationships, then check membership in a function's `authorize` or a metadata rule.
 
 ## Core operations
 
@@ -57,6 +57,8 @@ Per-user lookups use `client.users.getBasic(id)`, `client.users.getProfiles([ids
   // Take the group's grant away
   _ = try await permissions.revokeGroup("engineering-team")
 ```
+
+Group grants per database and memberships per person are limited; past a limit the call is refused 409 `SHARE_LIMIT` ([Sharing limits](AGENT_GUIDE_TO_PRIMITIVE_DATABASES.md#sharing-limits)).
 
 ## Core Concept: Built-in User Model
 
@@ -203,9 +205,9 @@ primitive users count --filter '{"status":"disabled"}'
 primitive users aggregate --op count --group-by role
 ```
 
-These three read a per-app user index that follows a write within seconds, not the live user records, so a user just created, changed or deleted may take a moment to appear. `--filter`/`--sort` take the same grammar as a `db3` records query. `query --json`'s `meta.scans` names a field whose filter or sort scanned every row instead of using an index (unindexed base fields are `avatarUrl` and `disabledAt`; a property only if not declared `indexed`). `primitive users index status|rebuild|reconcile|limits` (also beta) inspects and operates that index: generation, shards with bounds and counts, the apply queue, last apply/reconcile slice (with its repair counts: `stamped`, `reprojected`, `deleted`, `applied`, `misplaced`, and the per-user claim check's `swept`/`claimed`/`claimConflicts`), the revalidation state (`oldestVerifiedAt`, `replicaCursor`, `sourceCursor`, `lastSlice`, `recentlyRead`), and shard limits.
+These three read a per-app user index that follows a write within seconds, not the live user records, so a user just created, changed or deleted may take a moment to appear. `--filter`/`--sort` take the same grammar as a `db3` records query. `query --json`'s `meta.scans` names a field whose filter or sort scanned every row instead of using an index (unindexed base fields are `avatarUrl` and `disabledAt`; a property only if not declared `indexed`). `primitive users index status|rebuild|reconcile|limits` (also beta) inspects and operates that index: generation, shards with bounds and counts, the apply queue, last apply/reconcile slice (with its repair counts: `stamped`, `reprojected`, `deleted`, `applied`, `misplaced`, and the per-user claim check's `swept`/`claimed`/`claimConflicts`), the revalidation state (`oldestVerifiedAt`, `replicaCursor`, `sourceCursor`, `lastSlice`, `recentlyRead`, and `lanes` for an app past about 1.1 million members, which is revalidated one shard at a time), and shard limits.
 
-**Watch out when a record looks stale:** the index corrects any record within 24 hours even if a write never reached it, but a record `query`/`count`/`aggregate` just returned is re-checked and corrected sooner — within about a minute (the read hint) — rather than waiting its turn in that 24-hour sweep; this holds even for an app with no other traffic. `primitive users index reconcile` forces one revalidation slice on demand, and `reconcile --wait` repeats it until every record and member is checked, which is faster than waiting for the schedule.
+**Watch out when a record looks stale:** the index corrects any record within 24 hours even if a write never reached it, but a record `query`/`count`/`aggregate` just returned is re-checked and corrected sooner — within about a minute (the read hint) — rather than waiting its turn in that 24-hour sweep; this holds even for an app with no other traffic. `primitive users index reconcile` forces one revalidation slice on demand, and `reconcile --wait` repeats it until every record and member is checked, which is faster than waiting for the schedule. On an app past about 1.1 million members, `reconcile` only asks each shard's lane to start a slice and returns at once, so the counts it prints are not the repairs; wait with `--wait` or read `status`.
 
 For in-app user pickers, call the REST endpoint directly:
 
@@ -335,7 +337,7 @@ The server assigns the group's id, a ULID, and returns it as `groupId` in the re
 
 `groups.list()` returns a paginated `{ items: GroupInfo[], nextCursor?, hasMore? }`. `ListGroupsOptions` supports `limit`, `cursor`, and `includeSystem: true` to include platform-managed internal groups (e.g. `_col-reader`/`_col-writer` backing collection sharing) — filtered out by default; only set it for admin tooling. Its `type` filter is deprecated and matched against the group's hidden stored type, not a live taxonomy.
 
-`groups.get()` returns `{ appId, groupId, name, description?, memberCount, custodian, settings, createdAt, createdBy, modifiedAt }` (`custodian` is `"user:<userId>"` or `"app"`, `null` on a group from before custody). `update()` takes optional `name`, `description` and/or `settings`. `delete()` cascade-deletes all memberships and group permissions.
+`groups.get()` returns `{ appId, groupId, name, description?, memberCount, custodian, settings, createdAt, createdBy, modifiedAt }` (`custodian` is `"user:<userId>"` or `"app"`, `null` on a group from before custody). `update()` takes optional `name`, `description` and/or `settings`. `delete()` ends access through the group at once and removes its memberships and grants: within the call (`200 { success: true }`) for a small group, in the background after `202 { success: true, status: "deleting" }` for a large one.
 
 ## Managing Members
 
@@ -461,7 +463,7 @@ Every group has the same fixed roles, enforced by the platform — no types, no 
 The owner is the user named by `custodian`, or nobody while `custodian` is `"app"`. `POST /groups/{groupId}/transfer` with `{ to: "user:<userId>" | "app" }` moves the custodian and the owner row together (the previous owner becomes a manager); a session may move a group only between users, and a server function or the admin API also to and from the app. While a transfer is in progress, another transfer and any owner-row change answer `409 TRANSFER_PENDING`. A server function lists one custodian's groups with `ctx.api.groups.listByCustodian({ custodian, cursor })`. Removing a user from the app passes each group they hold to the app when anyone else is a member, and deletes it otherwise. `group-type-configs/` is no longer part of a config tree: `primitive config push` refuses a tree holding a file there, before any request, naming each file and the replacement:
 
 - A rule the roles do not express → a server function whose `authorize` uses `requireMember(groupIdOf, role)` (see the [Access Control guide](AGENT_GUIDE_TO_PRIMITIVE_ACCESS_CONTROL.md)).
-- A group metadata manifest (`[metadata.self]`, `[metadata.paths.*]`, `secrets`) → a metadata category config.
+- A group metadata manifest (`[metadata.self]`, `[metadata.paths.*]`, `secrets`) → a database keyed by the group id for the group's values, and a server function's `authorize` for the rules that read them.
 
 ## Groups and databases
 
@@ -506,7 +508,7 @@ export default defineFunction({
 });
 ```
 
-**Don't do this — common CEL footguns**, in a rule set or metadata rule:
+**Don't do this — common CEL footguns**, in a metadata rule:
 
 ```
 // BAD — `user.appRole` does not exist in CEL. Use `user.role` or hasRole().
@@ -636,7 +638,7 @@ A function can check any level: a fixed one in its `authorize` (`requireMember((
 - Do not duplicate platform identity fields in an app model.
 - Check `addMember.status`: an email may create a pending invitation rather than an immediate membership.
 - `primitive groups members add <group-id> <email>` adds an existing app user only and creates no pending add: an email with no app user is refused. Use `addMember` with `email` to add someone who hasn't signed up.
-- App owners and admins bypass CEL rules — rule sets, metadata rules. A function's `authorize` gives them no such pass. Test denials as a regular member.
+- App owners and admins bypass CEL rules, such as metadata rules. A function's `authorize` gives them no such pass. Test denials as a regular member.
 
 ## Error handling
 

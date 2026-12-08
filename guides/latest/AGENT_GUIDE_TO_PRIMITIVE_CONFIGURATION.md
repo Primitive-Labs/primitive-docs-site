@@ -294,8 +294,6 @@ primitive/<env>/
   schemas/*.toml                  # Shared shapes: [defs.<Name>] tables, JSON Schema or a field table, referenced as schemas:<file>#/$defs/<Name> or ref = "schemas.<file>.<Name>"
   blob-buckets/*.toml             # Blob bucket configs
   email-templates/*.toml          # Email template overrides
-  rule-sets/*.toml                # Access rule sets
-  metadata-category-configs/*.toml # Resource metadata category configs (schema + readRule/writeRule)
 ```
 
 ### Functions directory
@@ -452,8 +450,6 @@ reports as in sync keeps its bytes, comments and key order included.
 - Pruning a function, integration, or prompt needs `admin`. Run
   `primitive login --step-up --scope write,admin` first; without it the push
   stops before applying anything.
-- Deleting a metadata category leaves its values unreachable. Delete values
-  first if they must be removed.
 
 Review prune output before confirming. Prune skips objects edited on the
 server or still referenced; any other refused delete fails the push. `--yes`

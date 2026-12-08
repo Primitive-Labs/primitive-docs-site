@@ -149,9 +149,9 @@ const invited = await ctx.invitations.getBy("stripeCustomerId", "cus_123"); // p
 
 `initialProperties` is admin-API/CLI/function-only — a client session sending it is refused `USER_PROPERTY_NOT_CLIENT_WRITABLE`. At acceptance, only properties the user has not already set are filled; a unique value someone else took meanwhile is dropped (logged `USER_PROPERTY_UNIQUE_CONFLICT`), not a failed signup. `primitive users create` fills the same way when it attaches an existing `User`.
 
-## Reporting which user categories hold rows
+## Reporting which metadata categories hold rows
 
-For an app that keeps per-user values in resource metadata categories, `primitive metadata report user` (beta) starts a report over the app's current members and polls it to a table of each user category still holding rows, its exact row count, and whether its config still exists. The report is admin-only (the admin API's `apps/{appId}/users/metadata-report`, `write` to start and `read` to read).
+`primitive metadata report user` (beta) starts a report over the app's current members and polls it to a table of each resource metadata category still holding rows on them, its exact row count, and whether its config still exists; `report group` and `report collection` do the same over the app's groups and collections. The report is admin-only (the admin API's `apps/{appId}/users/metadata-report`, with `resourceType` `user`, `group` or `collection` in the start body; `write` to start and `read` to read).
 
 ```bash
 primitive metadata report user --json             # { status, report: { members, membersWithRows, rows, categories: [{ category, rows, configured }] }, note }
@@ -159,9 +159,9 @@ primitive metadata report user --no-wait          # prints the run id
 primitive metadata report user --run <run-id>     # read that run
 ```
 
-- Rows held by users who are no longer members of the app are not counted.
-- `configured: false` marks a category whose config was deleted: its rows exist but are unreachable until the config is pushed again.
-- To move a category's values into typed properties, declare the fields and copy the values with a [walk](AGENT_GUIDE_TO_PRIMITIVE_SERVER_FUNCTIONS.md#walking-every-user).
+- Rows held by users who are no longer members of the app, or by deleted groups or collections, are not counted.
+- `configured: false` marks a category whose config was deleted; its rows still exist.
+- To move a user category's values into typed properties, declare the fields and copy the values with a [walk](AGENT_GUIDE_TO_PRIMITIVE_SERVER_FUNCTIONS.md#walking-every-user), on a platform build from before resource metadata was removed.
 - Exit codes: `0` with a report, `1` for a failed run or a report whose totals could not be read back whole (`reportUnavailable` names why), `124` when `--timeout` (default 600 s) passes first.
 
 ## Consistency contract

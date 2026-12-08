@@ -71,7 +71,7 @@ The app ID and backend URL live in `primitive/config.json`, as a named Primitive
 pnpm cf-deploy --deploy-env production --primitive-env prod
 ```
 
-The script prints the resolved pair — deploy environment, Primitive environment, apiUrl, appId, appName, and the config path — before building. `--check` prints that plus the exact build and wrangler commands and exits without running them:
+The script resolves the Primitive environment through `primitive-admin/vite`, as the build does, so it needs `pnpm install` first (`--check` too) and refuses any `primitive/config.json` the build refuses, with the build's message. It prints the resolved pair — deploy environment, Primitive environment, apiUrl, appId, appName, and the config path — before building. `--check` prints that plus the exact build and wrangler commands and exits without running them:
 
 ```bash
 pnpm cf-deploy --deploy-env production --primitive-env prod --check

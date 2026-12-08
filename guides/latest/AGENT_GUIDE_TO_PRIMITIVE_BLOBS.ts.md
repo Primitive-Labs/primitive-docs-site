@@ -68,7 +68,7 @@ Up to 500 ids in one request. An id that is not a blob of the database is skippe
 
 ### Signed URLs
 
-`getSignedUrls` mints up to 100 URLs in one request. Each opens its blob with no credential until it expires: for a reader who holds no grant on the database, or an element that cannot send auth. Whoever can read the database can mint.
+`getSignedUrls` mints up to 100 URLs in one request. Each opens its blob with no credential until it expires: a link for a reader who holds no grant on the database, another service, or a player that cannot send auth headers. To show a blob in the app, read it through the client (see [Choosing a read path](#choosing-a-read-path)). Whoever can read the database can mint.
 
 ```typescript
   const { items, missing } = await client.db3
@@ -80,6 +80,35 @@ Up to 500 ids in one request. An id that is not a blob of the database is skippe
 ```
 
 It answers `{ items: [{ blobId, url, token }], missing, expiresAt, expiresInSeconds }`: a URL for each uploaded blob, in order (a repeated id once per occurrence), and every other id in `missing`. `expiresInSeconds` is 30 to 86,400 (default 300) and `disposition` is `inline` or `attachment`; a value out of range is `400 SIGNED_URL_OPTIONS_INVALID`, never clamped. The call is one request and is never queued offline. Nothing it answers is kept on the device, and a file loaded through a URL is not cached by the client: use `read` or `prefetch` for an offline copy.
+
+### Metadata batch
+
+`getMetadataBatch` reads up to 100 blobs' metadata in one request and answers `{ items, missing }`: the `get` answer of each blob found, in order (a repeated id once per occurrence), and every id that is not an uploaded blob of the database. More than 100 ids is `400 METADATA_BATCH_OPTIONS_INVALID`; the client checks nothing first.
+
+```typescript
+  const { items, missing } = await client.db3.blobs(db3Id).getMetadataBatch(blobIds);
+
+  // items: each blob's metadata, as get answers it, in the order asked
+  const names = new Map(items.map(({ blobId, filename }) => [blobId, filename]));
+  // missing: the ids that are not an uploaded blob of the database
+```
+
+### List with signed URLs
+
+`list` with `signedUrls: true` (optionally `expiresInSeconds` and `disposition`) answers each item it minted for with `signedUrl` and `signedUrlExpiresAt` (unix seconds). Each option is sent only when given; an option without `signedUrls: true` is `400 SIGNED_URL_OPTIONS_INVALID`.
+
+```typescript
+  const page = await client.db3.blobs(db3Id).list({
+    signedUrls: true,
+    expiresInSeconds: 600,
+    disposition: "attachment",
+  });
+
+  const links = page.items.map(({ blobId, filename, signedUrl }) => ({ blobId, filename, href: signedUrl }));
+  // page.nextCursor: pass it back as `cursor` for the next page
+```
+
+Both calls are one request each, are never answered from the device or queued offline, and keep nothing on the device.
 
 ## Overview
 
@@ -306,6 +335,17 @@ Where no worker controls the page (`blobs.hasServiceWorkerControl()` is `false`,
 
 ---
 
+## Choosing a read path
+
+Read and show blobs through the client: it keeps a copy on the device, so the blob is there offline and the next read sends no request.
+
+- `read(blobId, { as })` answers the device's copy, else downloads the bytes and keeps them.
+- `downloadUrl` or `proxyUrl` works as an `<img>`, `<video>` or `<audio>` source on a page the service worker controls; the worker adds the user's auth and serves the same copies.
+
+Mint a signed URL only to hand a blob to something that has no session: a share or email link, another service, a player that cannot send auth headers. A blob loaded through one is not kept on the device and is not available offline.
+
+---
+
 ## From a server function
 
 A server function stores a file with `ctx.api.db3.blobs.uploadFile({ db3Id, bytes, filename, contentType })`: it mints the `blobId` (a ULID) unless given one, computes the size and base64 SHA-256, and answers the blob's metadata (`blobId`, `filename`, `contentType`, `numBytes`, `sha256`, `createdBy`, `createdAt`, `etag`, `status`, `bytesTransferred`). `bytes` is a `Uint8Array`, an `ArrayBuffer` or a string. The same `blobId` and bytes again answer `bytesTransferred: 0`. `uploader` (a member's user id) stores the blob as that member's: their `createdBy`, their storage.
@@ -322,26 +362,27 @@ Only a server function names an uploader: any other caller sending `X-Blob-Uploa
 
 ### Signed URLs for readers without access
 
-To show a database's images to readers who hold no grant on it (a feed from a database the app holds), the function lists the blobs with `signedUrls: true` and the page puts each item's `signedUrl` in an `<img>`. The URL is the only credential.
+To share a database's files with readers who hold no grant on it (a download page from a database the app holds), the function lists the blobs with `signedUrls: true` and returns each item's `signedUrl`. The URL is the only credential.
 
 ```ts
-const { items } = await ctx.api.db3.blobs.list({ db3Id, signedUrls: true, expiresInSeconds: 600 });
-return { images: items.map(({ blobId, signedUrl }) => ({ blobId, url: signedUrl })) };
+const { items } = await ctx.api.db3.blobs.list({ db3Id, signedUrls: true, expiresInSeconds: 600, disposition: "attachment" });
+return { links: items.map(({ blobId, filename, signedUrl }) => ({ blobId, filename, url: signedUrl })) };
 ```
 
-The app calls the function and shows each returned URL:
+The app calls the function and offers each returned URL as a link:
 
 ```typescript
   const result = await client.functions.invoke<{
-    images: Array<{ blobId: string; url: string }>;
-  }>("feed-signed-urls", { input: {} });
+    links: Array<{ blobId: string; filename: string | null; url: string }>;
+  }>("shared-file-links", { input: {} });
 
   if (result.status === "completed") {
-    for (const { blobId, url } of result.output?.images ?? []) {
-      const img = document.createElement("img");
-      img.src = url;
-      img.alt = blobId;
-      container.append(img);
+    for (const { blobId, filename, url } of result.output?.links ?? []) {
+      const link = document.createElement("a");
+      link.href = url;
+      link.textContent = filename ?? blobId;
+      link.download = filename ?? blobId;
+      list.append(link);
     }
   }
 ```
@@ -370,7 +411,7 @@ For bucket blobs, `ctx.api.blobBuckets.getSignedUrls({ bucketId, body: { blobIds
 
 **Gotchas**
 
-- A URL works for anyone holding it until it expires. Deleting the blob or the database makes the server refuse it at once (`404`), but a browser that loaded it may show its cached copy until expiry. Mint a short `expiresInSeconds` when a deleted image must disappear quickly.
+- A URL works for anyone holding it until it expires. Deleting the blob or the database makes the server refuse it at once (`404`), but a browser that loaded it may show its cached copy until expiry. Mint a short `expiresInSeconds` when a deleted file must disappear quickly.
 - Removing a member's grant does not void URLs already minted.
 - A value outside its range is `SIGNED_URL_OPTIONS_INVALID` (`details.field` names it), never clamped. A loaded URL past its expiry is `403 SIGNED_URL_EXPIRED`; an altered one, one used for another blob, or one minted before the blob was deleted and uploaded again under its id, `403 SIGNED_URL_INVALID`. Mint again after a re-upload.
 - The byte read is `ctx.api.db3.blobs.download` (likewise `ctx.api.agentSessions.attachments.download`). It returns bytes, not a URL; the clients' `downloadUrl` is what returns a URL.
@@ -379,7 +420,7 @@ For bucket blobs, `ctx.api.blobBuckets.getSignedUrls({ bucketId, body: { blobIds
 
 ## Signed upload URLs
 
-A server function mints a URL that accepts one upload with no credential, so a page uploads a file straight to storage, signed out included. Each URL names the `blobId` the file will be stored under. `ctx.api.db3.blobs.signedUploadUrl` mints one for a database the app holds; the page uploads with `client.db3.uploadSigned(url, file)`, which sends no `Authorization` header.
+A server function mints a URL that accepts one upload with no credential, so a page or an app uploads a file straight to storage, signed out included. Each URL names the `blobId` the file will be stored under. `ctx.api.db3.blobs.signedUploadUrl` mints one for a database the app holds; the client uploads with `client.db3.uploadSigned`, which sends one request with no `Authorization` header.
 
 ```ts
 // In the function: the database id comes from a config var, never from the caller.
@@ -396,7 +437,16 @@ const { url, blobId } = await ctx.api.db3.blobs.signedUploadUrl({
   const { blobId } = await client.db3.uploadSigned(output!.url, file);
 ```
 
-`ctx.api.blobBuckets.signedUploadUrl({ bucketId, body })` mints one for a bucket (named by id or key); its body also takes `tags`. The page `PUT`s the file's bytes to `url` with the URL's `contentType` as `Content-Type`. `signedUploadUrls` on either namespace mints 1 to 100 at once: body `{ uploads: [{ maxBytes, contentType, filename?, tags? }], uploader?, expiresInSeconds? }`, answer `{ items: [{ blobId, url, token, tokenId, maxBytes, contentType, filename }], expiresAt, expiresInSeconds }` in input order (plus `bucketId` for a bucket).
+`ctx.api.blobBuckets.signedUploadUrl({ bucketId, body })` mints one for a bucket (named by id or key); its body also takes `tags`. The client uploads a bucket's URL with `client.blobBuckets.uploadSigned`, which resolves the bucket upload's answer:
+
+```typescript
+  const { output } = await client.functions.invoke<{ url: string }>("screenshot-upload-url", {
+    input: { filename: file.name },
+  });
+  const { blobId, bucketId } = await client.blobBuckets.uploadSigned(output!.url, file);
+```
+
+`signedUploadUrls` on either namespace mints 1 to 100 at once: body `{ uploads: [{ maxBytes, contentType, filename?, tags? }], uploader?, expiresInSeconds? }`, answer `{ items: [{ blobId, url, token, tokenId, maxBytes, contentType, filename }], expiresAt, expiresInSeconds }` in input order (plus `bucketId` for a bucket).
 
 | Body field | Values |
 |---|---|
@@ -416,6 +466,10 @@ The single mint answers `{ url, token, tokenId, blobId, maxBytes, contentType, f
 - A URL is single use. A second upload (`SIGNED_UPLOAD_ALREADY_USED`, 409), another type (`SIGNED_UPLOAD_TYPE_MISMATCH`), a larger file (`SIGNED_UPLOAD_TOO_LARGE`) or an expired URL (`SIGNED_UPLOAD_EXPIRED`) is refused; an upload cut off part way also uses up the URL. Mint a new URL to retry.
 - The `blobId` is not reserved: an upload to an id that already holds a blob is `409 SIGNED_UPLOAD_BLOB_EXISTS` and the stored blob is unchanged. Confirm the blob's `createdBy` and `sha256` with `get` or `getMetadataBatch` before trusting a `blobId` a page sends back.
 - The target and the uploader are checked again at upload: a database or bucket deleted (or a database moved) since the mint is `404 SIGNED_UPLOAD_TARGET_GONE`; an `uploader` no longer a member is `403 SIGNED_UPLOAD_UPLOADER_NOT_MEMBER`. Neither uses up the URL.
+- Each method takes its own kind's URL. `client.blobBuckets.uploadSigned` refuses a database's URL with `INVALID_ARGUMENT` before sending (the URL stays usable); `client.db3.uploadSigned` sends any URL it is given.
+- A signed upload is sent at once and never queued, retried or kept on the device. With the client offline, `uploadSigned` throws `OFFLINE` and sends nothing; the URL is not used up, so upload again once online, before it expires.
+- A refusal the client can read throws the HTTP error with the server's status and `code`.
+- In a browser on another origin, a missing, invalid or expired token is refused without CORS headers, so the browser hides the answer: `uploadSigned` rejects as a network failure (`JsBaoNetworkError`) with no status or `code`. Treat a network failure of an upload you believed valid as an expired URL and ask the function for a new one.
 - `primitive spent-tokens get <tokenId>` shows whether and when a URL was used.
 
 ---
