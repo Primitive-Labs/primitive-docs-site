@@ -697,11 +697,15 @@ still answers.
   )
 ```
 
-`view.cancel()` cancels the active turn, naming it (or `view.cancel(turnId)` for a specific
-one); a stale id is refused `AGENT_TURN_STALE`.
+```swift
+  try await view.cancel() // the active turn, however it names itself
+```
+
+`view.cancel()` cancels the active turn, naming it; pass a turn id for a specific one (a stale
+id is refused `AGENT_TURN_STALE`).
 
 
-There is no `uiMessages()` in Swift: read a view part directly. It is `.part(AgentSessionPartRecord)`,
+Read a view part directly. It is `.part(AgentSessionPartRecord)`,
 whose `content` (`AgentSessionPartContent`) is `.text`, `.reasoning`, `.file`, `.event` or
 `.unknown(kind:)`, or `.toolCall(AgentSessionToolCallRecord)` for a tool call.
 

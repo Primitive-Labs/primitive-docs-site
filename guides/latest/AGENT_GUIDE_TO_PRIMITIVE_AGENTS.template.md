@@ -577,8 +577,10 @@ The handler's `signal` aborts when the view closes; no answer is sent after `clo
 
 {{ example: agents/record-event }}
 
-`view.cancel()` cancels the active turn, naming it (or `view.cancel(turnId)` for a specific
-one); a stale id is refused `AGENT_TURN_STALE`.
+{{ example: agents/cancel-turn }}
+
+`view.cancel()` cancels the active turn, naming it; pass a turn id for a specific one (a stale
+id is refused `AGENT_TURN_STALE`).
 
 {{#lang ts}}
 `view.uiMessages()` converts the window to AI SDK v7 `UIMessage`s (no `ai` runtime
@@ -587,7 +589,7 @@ dependency; it targets the structural types). Platform-only fields ride in `meta
 {{/lang}}
 
 {{#lang swift}}
-There is no `uiMessages()` in Swift: read a view part directly. It is `.part(AgentSessionPartRecord)`,
+Read a view part directly. It is `.part(AgentSessionPartRecord)`,
 whose `content` (`AgentSessionPartContent`) is `.text`, `.reasoning`, `.file`, `.event` or
 `.unknown(kind:)`, or `.toolCall(AgentSessionToolCallRecord)` for a tool call.
 {{/lang}}

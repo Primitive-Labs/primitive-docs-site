@@ -38,7 +38,7 @@ cd my-app
 primitive init ios --platform ios     # or just `primitive init --platform ios`
 ```
 
-Init uses the app and selected environment from the nearest `primitive/config.json` and leaves new files uncommitted for review. Point the new client's codegen at the existing `db3-types/` files (below).
+Init uses the app and selected environment from the nearest `primitive/config.json`, installs the client exactly as its template ships it, and leaves new files uncommitted for review. A web client's codegen already reads `db3-types/`. A Swift client builds with no data model until you point its `bao-codegen.json` at the type files (below); init prints the value for the client's directory.
 
 Non-interactive (CI, scripted setup) — `.primitive-init.toml`:
 
@@ -72,7 +72,7 @@ Each client points at the type files by path; the `db3-types/` directory covers 
   { "inputs": ["../../../primitive/dev/db3-types"] }
   ```
 
-  Paths resolve against the target directory. `inputs` takes type files or directories and generates them all with one `GeneratedModels` barrel; `{ "input": "<type file>" }` names one. The Swift template's `scripts/codegen.sh` and the SwiftPM codegen plugin read the same file. Elsewhere run `swift-bao-codegen --input <type file or directory> --output <dir>` (`--input` repeatable).
+  Paths resolve against the target directory. `inputs` takes type files or directories and generates them all with one `GeneratedModels` barrel; `{ "input": "<type file>" }` names one. The template ships `{ "input": null }` and builds with no data model. Set `inputs` only once the directory exists: codegen fails on a path that does not exist, and accepts an existing empty directory. The Swift template's `scripts/codegen.sh` and the SwiftPM codegen plugin read the same file. Elsewhere run `swift-bao-codegen --input <type file or directory> --output <dir>` (`--input` repeatable).
 
 To add or change a model: edit the type file, `primitive config push`, then run each client's codegen (`pnpm codegen` in the web client, `bash scripts/codegen.sh` in the Swift one). Never edit generated model files. See the databases guide (`primitive guides get databases`) for the type file and codegen setup.
 
@@ -91,6 +91,16 @@ primitive -e prod config diff
 ```
 
 Both clients resolve runtime connection settings from the shared project configuration. Keep any client-specific overrides consistent with that environment.
+
+### Which tree codegen reads
+
+The templates' codegen reads the tree of the environment a build targets. When one environment's tree is a copy of another's (`primitive/prod/` released from `primitive/alpha/`), set `"codegenEnvironment": "alpha"` in `primitive/config.json`: the web `pnpm codegen` and the Swift `scripts/codegen.sh` then read `primitive/alpha/` in every build configuration and run `primitive --env alpha functions codegen`, so a prod build leaves the generated code and the committed Swift file lists unchanged. The connection settings still follow the build's environment.
+
+### Gotchas
+
+- With `codegenEnvironment` set, the Swift `bao-codegen.json` must name paths under that tree: `scripts/generate-models.sh` stops on an entry under another environment's tree.
+- The key must name an environment in `primitive/config.json`; every CLI command and both codegen scripts stop on any other value. `primitive env remove` drops it with its environment.
+- An older CLI drops the key when it rewrites `primitive/config.json` (`env add`, `env remove`); use `primitive-admin` 1.4.0 or newer, the first CLI that keeps it.
 
 ## AGENTS.md ownership
 

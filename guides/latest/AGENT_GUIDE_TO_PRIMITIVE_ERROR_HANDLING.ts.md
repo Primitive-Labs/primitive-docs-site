@@ -118,3 +118,4 @@ Any other 4xx is `INVALID_REQUEST`; any other 5xx is `INTERNAL_ERROR`.
 - [Authentication](AGENT_GUIDE_TO_PRIMITIVE_AUTHENTICATION.md) — the sign-in codes (`INVITATION_REQUIRED`, `DOMAIN_NOT_ALLOWED`, `OTP_MAX_ATTEMPTS`, …).
 - [Access Control](AGENT_GUIDE_TO_PRIMITIVE_ACCESS_CONTROL.md) — where the `<DOMAIN>_ACCESS_DENIED` refusals come from.
 - [Databases](AGENT_GUIDE_TO_PRIMITIVE_DATABASES.md) — database sharing and its `DB3_SYNC_OFF_NO_SHARING` refusal.
+- [Databases — Sharing limits](AGENT_GUIDE_TO_PRIMITIVE_DATABASES.md#sharing-limits) — the `SHARE_LIMIT` refusal and its `details: { limit, max, count }`.

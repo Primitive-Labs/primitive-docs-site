@@ -4,6 +4,78 @@ User-visible changes in each production release of the Primitive platform, newes
 
 <!-- changelog:insert — the nightly docs sweep maintains the `## Unreleased` section directly below this line; the production deploy date-stamps it. Keep this comment in place. -->
 
+## 2026-12-09
+
+### Access control
+
+- **Deprecated:** Rule sets: no rule set is evaluated, and a stored one decides no access anywhere. The rule-set routes and `POST cel/validate`, `client.ruleSets` and Swift `RuleSetsAPI`, and the `primitive rule-sets` commands are deprecated; use a function's `authorize`, group and collection roles, and bucket presets.
+- **Breaking:** Creating, updating or testing a rule set of type `analytics` is refused with `ANALYTICS_RULE_SET_RETIRED`; the analytics reads are for app admins and owners whatever a rule set says. A stored one can still be listed, read and deleted.
+- **Breaking:** `config push` refuses a config tree that holds any file under `rule-sets/`, naming each file, before it writes anything; `config pull` and `config init` no longer write `rule-sets/`. Delete the files; `config push --prune` removes the rule sets an app stores. `config create rule-set` and `--only rule-set/<key>` are refused the same way.
+- **Deprecated:** In a `database-type-configs/` file, `ruleSetName` is ignored: `config push` prints a deprecation line for the file and binds no rule set, and `config pull` writes the file without it.
+
+### Databases
+
+- **Breaking:** A bucket's blobs are reached only through its blob object, `client.blobBuckets.blobs(bucket)` in JavaScript and `blobBuckets.blobs(_:)` in Swift: the flat `upload`, `download`, `list`, `getMetadata`, `delete` and `getSignedUrl` calls that took the bucket as their first argument are removed from both clients.
+- A server function mints a signed upload URL for a database a member holds by naming the member who uploads as `uploader`, so the readers of a shared database can add a file without write access to it. A URL minted for a database is refused with `SIGNED_UPLOAD_TARGET_GONE` once the database is transferred, even away and back.
+- A member named as a slot's `uploader` uploads it through the upload queue with `signedUpload` on the database's blob object's `upload`, in the JavaScript and Swift clients: offline it is sent later, a failed attempt is retried, and it survives a restart. `blobs:upload-failed` carries the server's `lastErrorCode` for every upload.
+- A synced database's state, and its `stored()` entry, report `offlineWrites`, the time after which the server may refuse the copy's offline writes, while the database isn't `live`; `db3:write-deadline` announces it 24 hours ahead and when it passes. Past that deadline a new write fails at once with `DOCUMENT_OFFLINE_WINDOW_EXPIRED` and changes nothing on the device, by default, in the JavaScript and Swift clients; the client option `offlineWriteDeadline: "report"` keeps the earlier behavior.
+- A database's or bucket's blob object reads up to 100 blobs' metadata in one request with `getMetadataBatch`, and its `list` takes `signedUrls: true` to answer each item's signed URL, in the JavaScript and Swift clients.
+- A blob read can keep no copy on the device: `read` with `retainLocal: false` returns the bytes and stores nothing, and `evict` removes the device's copies of the named blobs (no request, works offline; a blob whose upload is queued keeps its copy), on database and bucket blob objects, in the JavaScript and Swift clients (a document blob object takes them too, deprecated with the documents family). In the JavaScript client, `downloadUrl` and `proxyUrl` take `retainLocal: false` for a URL the service worker serves without storing it; an app that copied the README service worker copies it again.
+- In Swift, a db3 query with `$geoWithin` or `$geoNear` also answers from the device's copy.
+- A database's `modifiedAt` moves when its records are written, as well as when its title, tags, metadata, type, public access or holder change: within a minute of the write, at most once a minute, so `db3 get`, the database listings and `db3 stats`' `metadataModifiedAt` show when its content last changed. Grants, group and collection changes still leave it as it is.
+- A db3 filter takes `$notContains` on a string set, matching records whose set lacks the member or is unset, in queries and write conditions (in Swift, a string-set token's `notContains(_:)`), and a write's condition takes `$eqStrict` on a boolean or a number, which also compares the value's type so `false` never matches `0`, and `$eq` with a point, compared by `lat` and `lng`, to write only if the point hasn't moved.
+- A page or app uploads a file to a bucket's signed upload URL with `client.blobBuckets.uploadSigned`, and Swift gains `client.db3.uploadSigned`; in both clients a signed upload fails at once with `OFFLINE` while offline and sends nothing, and one that never reaches the server rejects with `JsBaoNetworkError`.
+- **Fixed:** A subscription's `ready` on a database created on the device whose create the server refused rejects with that refusal (such as `DB3_CREATE_ROLE_REQUIRED`) and the database's id as soon as it arrives, where it waited 30 seconds and rejected with `DB3_READY_TIMEOUT`.
+- **Fixed:** In Swift, a live db3 subscription turns `gone` with reason `permission` within seconds of the member losing access, with no write pending, and once the network returns when the access was removed while the device was offline.
+- **Fixed:** A bucket upload whose filename, content type, uploader and tags take more than 2,048 bytes is refused with 400 `BLOB_METADATA_TOO_LARGE`, naming the field, and stores nothing, where it failed with an undocumented error after the whole file was sent.
+
+### Server functions
+
+- A database change trigger's run reads where the batch came from on `ctx.trigger.origin`: `function`, the key of the function whose code wrote it, and `db3TriggerId`, the change trigger whose run wrote it, directly or through a function it started.
+- A `[[function.triggers.db3]]` entry takes `skip` to leave batches out by origin: `skip.self = true` for the function's own writes and those of the functions its trigger runs start, `skip.db3Triggers = true` for anything a change trigger's run wrote, and `skip.functions = ["<key>"]` for the listed functions' writes. A left-out batch starts no run. `config push` and `functions get` warn about a key that matches no function.
+- A single-record delete and an increment, through `ctx.db3` or the records routes, reach a database change trigger with the caller as `principal` and their own writer kind, where they arrived as `"user"` with no principal: a `writers` filter now matches them by kind, so `writers = ["user"]` no longer runs for a function's delete or increment and `["function"]` or `["system"]` does. Their rows bill the member who made them (as a records call, or through a function they invoked), where they billed the app; a function nobody called still bills the app. Hook rules are unchanged: they do not run for a delete or an increment.
+- Every way a function is called records its invocation's `timing` phases: agent tool calls, agent context and history hooks, and webhook deliveries now carry them, and a call `authorize` refused is recorded with `authorizeMs`. A webhook delivery's record now starts when the delivery reaches the platform, so on `functions.logs` webhook records `startedAt` is earlier and `durationMs` includes input validation and `authorize`, matching HTTP and agent calls; the record's shape is unchanged.
+- A task run answers `executionStartedAt` (when its first slice began) and `queueDelayMs` on the app and admin run reads, where they were `null`. `primitive functions runs` prints the delay in a QUEUED column, and `primitive functions logs` prints each record's DURATION in its table and `--follow` line.
+- **Fixed:** `primitive functions codegen` types a closed object schema with no properties as `Record<string, never>`, so the generated files pass the templates' lint.
+
+### Resource metadata
+
+- **Breaking:** Resource metadata is removed for users, groups and collections: the clients' `resourceMetadata.get`, `set`, `list`, `delete`, `getBatch` and `resolve`, `ctx.api.resourceMetadata` and `primitive metadata get|set|list|delete|get-batch|resolve` are gone, and `initialMetadata` on a group or collection create, a rule using `md.*`, `[metadata.paths]`, `loads.paths`, `resource.attrs` or `memberGroupsOf`, and a `metadata-category-configs/` directory in `config push` are refused and a stored rule using one of those forms denies, so keep per-user values in user properties, group and collection values in a database keyed by the group or collection id, and rules in a server function's `authorize`.
+- Database metadata stays, through `resourceMetadata.getForDatabase`, `setForDatabase`, `listForDatabase` and `deleteForDatabase` and `primitive metadata database get|set|list|delete`.
+- `primitive metadata report group` and `primitive metadata report collection` list the metadata categories still holding rows on an app's groups or collections, as `report user` does for its members.
+
+### Users and groups
+
+- A collection is shared with at most 10 groups, and a document is in at most 100 collections: the next grant or add is refused with a 409 `SHARE_LIMIT` error whose `details` name the limit, its maximum and the count.
+- A deleted group grants nothing from the moment `groups.delete` returns; for a large group the call answers `status: "deleting"` while its memberships and grants are removed in the background.
+- **Fixed:** Deleting a group or a database, and adding or removing a group member, reach every membership, grant and document, where rows past the first 100 were skipped.
+
+### Sign-in and sessions
+
+- The JavaScript client signs a user in with a Google ID token, such as One Tap's, through `startGoogleSignIn` and `completeGoogleSignIn` (beta).
+- **Fixed:** In Swift, an app terminated soon after `logout()` relaunches signed out, where it could come back signed in.
+- **Fixed:** The API's Google callback routes, `GET /app/{appId}/api/oauth/callback` and `POST /app/{appId}/api/auth/oauth/callback`, answer only a request made by code. A link, redirect or form post to them, a `no-cors` request, or a browser request from an origin outside the app's `[cors].allowedOrigins` answers `403` `ACCESS_DENIED` and signs no one in. The clients' own exchanges are unaffected. A server handler of yours that now gets this `403` must first check the browser's request, with a single-use `state` bound to the browser session that started the sign-in or by accepting only the app's guarded exchange, and then call the route from server code; only removing the browser's headers leaves the sign-in open to an attacker's link.
+- **Fixed:** An Apple identity token signs a user in once: sending it again, even after a sign-in that then failed, is refused with 401 `APPLE_IDENTITY_INVALID`, where it was accepted for up to an hour; `signInWithApple` asks Apple for a new token on each call.
+
+### Starter templates
+
+- In the iOS template, a test's `TestSignIn.client()` keeps its data in a SQLite file of its own, so the test can subscribe to and read the app's databases, and `TestDb3.create(in:title:)` gives it a database of the type `PRIMITIVE_TEST_DB3_TYPE` names, skipping the test when the app lets only admins create untyped databases.
+- **Fixed:** `pnpm lint` in the Vue template skips the `.primitive/` backups that `primitive config pull` writes.
+- **Breaking:** The Vue template's `pnpm cf-deploy` resolves the Primitive environment the way `pnpm build` does, through `primitive-admin/vite`: a `primitive/config.json` the build refuses, such as one in which any environment has no `appId` or `apiUrl`, stops the deploy and `--check` with the build's message. Run `pnpm install` before `pnpm cf-deploy`, `--check` included. The template requires `primitive-admin` 1.3.1 or later.
+- `"codegenEnvironment": "<env>"` in `primitive/config.json` names the environment tree both templates' client codegen reads, whichever environment a build targets: the Vue template's `pnpm codegen` and the iOS template's `scripts/codegen.sh` read `primitive/<env>/` and run `primitive --env <env> functions codegen`, so building another configuration leaves the generated code and the committed Xcode file lists unchanged. With it set, the iOS template's `scripts/generate-models.sh` stops on a `bao-codegen.json` path under another environment's tree. The Vue template's `scripts/codegen.mjs` needs `primitive-admin` 1.4.0 or newer.
+
+### CLI
+
+- `primitive/config.json` takes `codegenEnvironment`, which must name one of its environments; every command refuses any other value, and `primitive env remove` deletes the key with the environment it names. `primitive-admin/vite` exports `resolvePrimitiveCodegenTree`, which resolves that tree, or the selected environment's when the key is unset. `primitive-admin` 1.4.0 is the first CLI that keeps the key; an older one drops it when it rewrites the file.
+
+- **Fixed:** `primitive config diff` shows each pushed database type once, as the type, where it also listed the type's stored config as an unmanaged `database-type-config`.
+- **Fixed:** `primitive init`, adding a client to an existing project, installs it exactly as its template ships it and prints the `bao-codegen.json` value that points a Swift client at the app's `db3-types/`, where it wrote a shared schema file the client does not read.
+
+### API and clients
+
+- **Breaking:** The admin API no longer serves the history reads of retired workflows and scripts: `GET /admin/api/apps/{appId}/workflows` and `GET /admin/api/apps/{appId}/scripts`, with their item and config reads, `GET /admin/api/apps/{appId}/step-runs/{runId}`, `GET /admin/api/apps/{appId}/users/{userId}/workflow-runs` and `POST /admin/api/llm/generate-evaluator-workflow` answer `404`. Read a function run's steps with `GET /admin/api/apps/{appId}/functions/{functionId}/runs/{runId}/steps`. No client or CLI member changes.
+- **Fixed:** A client that stays offline through several reconnect attempts connects again when the network returns, in the JavaScript and Swift clients, where its connection could turn off for good; a `CONNECTION_DISABLED` error's `details.reason` says why the connection is off (`signed_out`, `turned_off_by_app`, `offline` or `auth_failed`).
+
 ## 2026-12-04
 
 ### Databases
@@ -18,6 +90,7 @@ User-visible changes in each production release of the Primitive platform, newes
 - A database's or bucket's blob object mints up to 100 signed URLs in one request with `getSignedUrls`, in the JavaScript and Swift clients, and in a server function a blob list takes `signedUrls: true` to answer each item's URL.
 - A blob's signed URL answers `Range` requests, so video and audio can seek, takes a `disposition` to always download the file, and stops working once the blob is replaced.
 - `ctx.api.db3.blobs.getSignedUrls` lists the ids that have no uploaded blob in `missing`, where it used to answer a URL for them.
+- A server function stores a file in a database or a bucket from its bytes with `uploadFile`, mints signed upload URLs for a bucket as well as a database, up to 100 at once with `signedUploadUrls`, and with `uploader` stores the blob as a member's own.
 - A db3 blob upload answered `409` (other bytes already stored under its id) fails at once instead of being retried, and a read or prefetch whose signed-in user changes partway keeps no copy for either user, in the JavaScript and Swift clients.
 - **Fixed:** In a web app open in two tabs, a queued blob upload is sent once, where a tab that signed in used to send it again.
 - **Fixed:** In JavaScript, `withTransaction` calls that overlap on one client no longer drop saves: they share one entry, written when the call that started first ends.
@@ -47,6 +120,7 @@ User-visible changes in each production release of the Primitive platform, newes
 
 ### Server functions
 
+- **Breaking:** An invoked function and a settled run report how they ended in one `failure: { kind, code?, message? }` object, in the JavaScript and Swift clients and the CLI's `--json` output, replacing `error`, `errorCode`, `errorMessage` and `FunctionRunError`; read `failure?.kind === "timeout"` for a timeout on both paths.
 - `ctx.db3.parallel` sends `batch` and `batchRead` requests to several databases in one call, in beta: each database's handle builds its request with `batchRequest` or `batchReadRequest`, and each result is typed by that handle, with `ok` to narrow its body. A `db3` override passed to `createTestContext` can carry `parallel`.
 - **Breaking:** A typed `ctx.db3` filter, a value annotated `Db3.<Model>Filter` or a model handle's filter under `Db3FilterTyping`, takes the operators and values the JavaScript and Swift clients take for each field kind. This changes the beta typed-filter surface of the 2026-11-23 release: `$all` and `$size` apply to `stringset` fields only; a `stringset` field takes no value, so match its members with `$contains` or `$all` (`null` still matches an absent set); a `vector` field takes `$exists` only; and a `date` field takes a date string, not a `Date`, so write `.toISOString()`. `config push` refuses an annotated filter that uses anything else, and warns on one through the handle unless the app opted in. A filter typed `Record<string, unknown>` is not checked. `Db3CommonOperators`, `Db3RangeOperators` and `Db3MemberOperators` are deprecated: read a kind's operators from `Db3FieldOperators<K>`.
 - With `Db3FilterTyping` enforced, each read of a typed handle's `batchRead` or `batch` is checked against the model it names.
@@ -60,10 +134,14 @@ User-visible changes in each production release of the Primitive platform, newes
 
 - On the `wfp` backend, `primitive hosting deploy` and `activate` return once the origin has kept serving the deployment for a few seconds.
 
+### Analytics
+
+- **Fixed:** `logout()` sends the signed-out user's pending analytics events and empties the queue, so no event goes out under the next user to sign in, in the JavaScript and Swift clients.
+
 ### Configuration and CLI
 
 - `resolveBackend` in the JavaScript client counts a policy read answered with a redirect, a status other than 200 or a body that isn't a JSON object as a failed read, where it used to read as an empty policy.
-- `primitive login`, a step-up, `token`, `auth sessions create` and `init` sign in through the login page by default against every server, production included: the CLI prints a match code, you sign in with Google, an emailed code or link, or a passkey, and approve when the codes match. `PRIMITIVE_LOGIN_V2=0` uses the older sign-in for one command, and a server without the login page still gets the older sign-in by itself.
+- `primitive login`, a step-up, `token`, `auth sessions create` and `init` sign in through the login page by default against every server, production included: the CLI prints a match code, you sign in with Google, an emailed code or link, or a passkey, and approve when the codes match; the page marks each `protected` app and warns when a login reaches every app you are an admin of. `PRIMITIVE_LOGIN_V2=0` uses the older sign-in for one command, and a server without the login page still gets the older sign-in by itself.
 
 ### API and clients
 

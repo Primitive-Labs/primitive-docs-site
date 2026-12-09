@@ -332,10 +332,58 @@ const token = await client.startOAuthFlow();
 const { token } = await client.handleOAuthCallback(code, state);
 ```
 
+### The API's callback routes
 
-### Google ID-token sign-in (HTTP)
+`GET /app/{appId}/api/oauth/callback?code&state` and `POST /app/{appId}/api/auth/oauth/callback` (JSON `{ code, state, codeVerifier? }`) do the code exchange and set the refresh cookie. They answer only a request made by code: a navigation or `no-cors` request (`Sec-Fetch-Mode` other than `cors` or `same-origin`), a `Sec-Fetch-Dest` other than `empty`, or an `Origin` outside `[cors].allowedOrigins` gets `403` `ACCESS_DENIED` and no cookie. Point Google's redirect at the app's page, never at the API.
+
+A request with no `Sec-Fetch-*` and no `Origin` (native clients, servers) is trusted. Server code that calls these routes for a browser must therefore:
+
+1. Check the browser's request first: validate a single-use OAuth `state` bound to the browser session that started the sign-in (refuse it missing, mismatched or reused), or accept only the app's guarded programmatic exchange, as `refuseUntrustedProxyRequest` in the template's `worker.js` does.
+2. Then call the route from server code. A server-to-server request carries no browser `Sec-Fetch-*` or `Origin`.
+
+Removing the browser's headers alone is not a fix. Without step 1 it hides the navigation from the API and leaves the sign-in open to login-CSRF: an attacker's callback link signs the user in to the attacker's account.
+
+
+### Google ID-token sign-in
 
 For a Google ID token the app gets itself (One Tap, Android Credential Manager), two unauthenticated requests sign in. Needs Google enabled and a usable `web` client.
+
+From a web page, use the client: `startGoogleSignIn()` resolves `{ attemptId, nonce, clientId, expiresAt }`; give `clientId` and `nonce` to One Tap; `completeGoogleSignIn({ attemptId, idToken })` with One Tap's `credential` signs the client in as `otpVerify` does and resolves `{ user, isNewUser }`. Completion goes through `auth.refreshProxy` when one is configured; start always calls the API.
+
+```typescript
+export async function signInWithOneTap(
+  client: JsBaoClient,
+  onSignedIn: (userId: string, isNewUser: boolean) => void,
+) {
+  const { attemptId, nonce, clientId } = await client.startGoogleSignIn();
+
+  google.accounts.id.initialize({
+    client_id: clientId, // the app's `web` client
+    nonce,
+    callback: async ({ credential }) => {
+      try {
+        const { user, isNewUser } = await client.completeGoogleSignIn({
+          attemptId,
+          idToken: credential,
+        });
+        onSignedIn(user.userId, isNewUser ?? false);
+      } catch (err) {
+        if (err instanceof AuthError && err.code === "GOOGLE_SIGN_IN_ATTEMPT_INVALID") {
+          // The attempt expired or was already used: start a new sign-in.
+          await signInWithOneTap(client, onSignedIn);
+          return;
+        }
+        throw err;
+      }
+    },
+  });
+  google.accounts.id.prompt();
+}
+```
+
+A refusal rejects with an `AuthError` carrying the server's message and `code` (the table below). `GOOGLE_SIGN_IN_ATTEMPT_INVALID` is not in `AUTH_CODES`; compare the string, and start a new sign-in on it. The client validates nothing itself, so a blank or malformed input draws the server's 400 validation message, even on an app with Google off.
+
+Other callers send the requests directly:
 
 1. `POST /app/{appId}/api/auth/google/start` (beta), no body → `{ attemptId, nonce, clientId, expiresAt }`. Request the ID token from Google with audience `clientId` (the app's `web` client) and nonce `nonce`.
 2. `POST /app/{appId}/api/auth/google/verify` (beta), `Content-Type: application/json`, body `{ attemptId, idToken }` → `{ token, user: { userId, email, name }, isNewUser, expiresAt }` plus the `rt-{appId}` refresh cookie, as `POST auth/oauth/callback` answers.

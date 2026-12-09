@@ -1,6 +1,6 @@
 # Agent Guide to Primitive Access Control
 
-A server function's own call gate is a method you write: every version pushed today defines an `authorize` method that decides who may call it in code (below). Rule sets instead use CEL — test a CEL rule as a regular member, because app owners and admins bypass rules; an `authorize` method gives them no such bypass.
+A server function's own call gate is a method you write: every version pushed today defines an `authorize` method that decides who may call it in code (below). The other gates use CEL — test a CEL rule as a regular member, because app owners and admins bypass rules; an `authorize` method gives them no such bypass.
 
 ## First rule
 
@@ -18,7 +18,7 @@ This function admits a member of the group the input names. Inside the function,
 
 ## Identity context
 
-Available to a rule set, but not to a webhook handshake
+Available to a CEL access rule, but not to a webhook handshake
 `when`, which is CEL over the request shape (`body`, `query`, `headers`,
 `rawBody`), not an access rule; see the server-functions guide's webhook
 verification section.
@@ -37,7 +37,7 @@ verification section.
 
 Prefer membership checks over user-ID comparisons: `isMemberOf('01JD7E8V3K9Q2N6R4T5W0X1Y2Z')` (the `groupId` the group's create returned), `size(memberGroups()) > 0`.
 
-A rule set can check roles and group membership, but cannot read database records. Store entitlements as group memberships when they must be checked by a rule, or move the check into a function's `authorize` method (below), which can read records directly.
+A CEL rule can check roles and group membership, but cannot read database records. Store entitlements as group memberships when they must be checked by a rule, or move the check into a function's `authorize` method (below), which can read records directly.
 
 ## The `authorize` method
 
@@ -270,32 +270,34 @@ primitive functions authorize --cases --all          # run every case file in th
 | Function `authorize` | Who can invoke it, decided in code | Required — push refuses a new or changed version with none |
 | Blob bucket preset | Reads, uploads, listing, deletion, sharing | One of four presets is required |
 
-Resource rules add context of their own, such as a metadata rule's `md.self`. See the feature guide for its variables.
+Resource rules add context of their own. See the feature guide for its variables.
 
-Groups and collections have no rule set: every group and collection has the same fixed, platform-enforced roles — see [Users and Groups](AGENT_GUIDE_TO_PRIMITIVE_USERS_AND_GROUPS.md#group-roles); collections: owner, manager, editor, contributor, viewer. A rule the roles don't express goes in a server function's `authorize` (`requireMember`, `requireCollectionRole`, above).
+Groups and collections have no rules of their own: every group and collection has the same fixed, platform-enforced roles — see [Users and Groups](AGENT_GUIDE_TO_PRIMITIVE_USERS_AND_GROUPS.md#group-roles); collections: owner, manager, editor, contributor, viewer. A rule the roles don't express goes in a server function's `authorize` (`requireMember`, `requireCollectionRole`, above).
 
 A function’s gate also authorizes its use of prompts, integrations and named locks, which carry no rule of their own; integrations require the declared capability. Admin routes use app roles rather than CEL.
 
 [Secrets and config variables](AGENT_GUIDE_TO_PRIMITIVE_APP_SECRETS.md) must be declared before a rule can read them.
 
-## Rule sets (management operations)
+## Platform resources have fixed access models
 
-A function's `authorize` method decides who may run its code. The platform's own resources have fixed access models rather than rule sets of their own:
+A function's `authorize` method decides who may run its code. The platform's own resources have fixed access models:
 
 - A **blob bucket** has one of four presets (`public`, `authenticated`, `admin-only`, `personal-uploads`) — see [Blob Buckets](AGENT_GUIDE_TO_PRIMITIVE_BLOB_BUCKETS.md). For access a preset can't express, make the bucket `admin-only` and return signed URLs from a function.
 - Every **group and collection** has the same fixed, platform-enforced roles (groups: owner, manager, member; collections: owner, manager, editor, contributor, viewer — see [Users and Groups](AGENT_GUIDE_TO_PRIMITIVE_USERS_AND_GROUPS.md#group-roles)), and `config push` refuses a `group-type-configs/` or `collection-type-configs/` file.
 
 Put a rule those models don't express in a server function whose `authorize` uses `requireMember` or `requireCollectionRole` (above). App owners/admins bypass presets and roles.
 
+### Rule sets {{ status: area:rule-sets | replaced-by: a function's authorize method, group and collection roles, and bucket presets }}
+
+No rule set is evaluated: a stored rule set decides no access anywhere. The rule-set routes, the clients' `ruleSets` wrappers, `POST cel/validate` and `primitive rule-sets` remain only to list and delete what an app stored; never write a rule set to gate anything. Creating, updating or testing an `analytics` rule set is refused `ANALYTICS_RULE_SET_RETIRED`; the analytics reads are for app admins and owners. A config tree carries no rule sets: `config pull` writes none and notes how many the app stores, and `config push` refuses any file under `rule-sets/`, naming each one, before it writes anything. To remove stored rule sets, delete the `rule-sets/` files, run `primitive config pull`, then `primitive config push --prune`; or call `DELETE rule-sets/{ruleSetId}`.
+
 ## Testing and debugging
 
 ```bash
-primitive rule-sets test <rule-set-id> --scenario '{...}'   # dry-run against a simulated scenario
-primitive rule-sets schema                                   # available context variables/functions
 primitive functions invoke <key> --user <user-id>           # exercise a function's authorize as that app user
 ```
 
-For end-to-end checks, sign in as `+primitivetest` derived users with different roles/memberships and invoke the function. Owners and admins bypass rule sets and bucket presets — so a gated or entitlement-gated state reads as open to them even when the gate is correct, and `primitive functions invoke` without `--user` runs as your own admin app user. Test that a gate actually denies as a plain `member`. An `authorize` method has no such bypass — invoking it as an admin exercises it exactly as any other caller would.
+For end-to-end checks, sign in as `+primitivetest` derived users with different roles/memberships and invoke the function. Owners and admins bypass bucket presets and group and collection roles — so a gated or entitlement-gated state reads as open to them even when the gate is correct, and `primitive functions invoke` without `--user` runs as your own admin app user. Test that a gate actually denies as a plain `member`. An `authorize` method has no such bypass — invoking it as an admin exercises it exactly as any other caller would.
 
 ## Gotchas
 
