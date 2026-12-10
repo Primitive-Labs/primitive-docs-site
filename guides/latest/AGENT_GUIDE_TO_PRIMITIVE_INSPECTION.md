@@ -143,6 +143,19 @@ primitive analytics events --user-id <user-id> --where action=function.invoke   
 
 An invocation's record carries the attributed user as `correlation.userId`, so a `function.invoke` row in the user's events pivots to `functions logs` by function and time. Work with no human behind it is recorded against the app's own principal `sys:<appId>`, which the analytics surfaces display as `System`; `analytics events --user-id sys:<appId>` reads exactly that activity.
 
+### Resolving a pseudonymous user id
+
+A user's `psnId` (`psn_` plus 26 characters, carried in their session token from their first sign-in) stands in for their user id where one must not be recorded. An app admin resolves it:
+
+```bash
+primitive users whois psn_0QSHABXJVG3Z0CJNN0N7M6T6Z2          # prints the user id, email and name
+primitive users whois psn_0QSHABXJVG3Z0CJNN0N7M6T6Z2 --json   # { psnId, linked, user? }
+```
+
+`linked: false` (printed as `<psnId> is no longer linked to a user of this app.`) is the one answer for an unknown id, a deleted user, a removed member and another app's id. The route is `GET /app/{appId}/api/users/whois/{psnId}`.
+
+**Gotchas:** app admins and owners only (a member gets 403); a malformed id is 400 `PSN_ID_INVALID`.
+
 ## `--follow`
 
 `functions logs <function-id> --follow` tails: it appends invocations as their records are written, like `tail -f`. Its first poll establishes a baseline and prints nothing for rows that predate the invocation ("show me what happens from now").

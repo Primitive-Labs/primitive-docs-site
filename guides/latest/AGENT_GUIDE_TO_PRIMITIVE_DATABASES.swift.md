@@ -436,7 +436,7 @@ await ctx.db3(input.db3Id, "workspace").batch(
 const { reads } = await tasks.batch([{ action: "create", data: { title: "c" } }, { action: "count" }]); // reads[0].count sees the create
 ```
 
-`patch` (here, over HTTP and from the CLI) changes a record that exists: a missing id is refused `DB3_RECORD_NOT_FOUND` (404) and nothing is created; create with `save`. A `condition` is judged first: a `patch` or `delete` with a `condition` on a missing id is refused 409 `DB3_CONDITION_NOT_MET`, not 404, with `details.current.row` `null` (the machine-readable "no such record"). A `delete` of a missing id without a `condition` is a no-op, not an error. An `increment` of a missing id is always 404 `DB3_RECORD_NOT_FOUND`, with or without a `condition`. A trigger's `refuse` is also 409 (`DB3_TRIGGER_REFUSED`, your code in `details.reason`), so tell the 409s apart by `code`, never by status. A `condition` takes the query filters, plus `$eq` with a point, compared by `lat` and `lng`, which only a condition takes: guard a write against changes you didn't see with `condition: { tags: { $notContains: "archived" }, location: { $eq: { lat: 37.7749, lng: -122.4194 } } }`.
+`patch` (here, over HTTP and from the CLI) changes a record that exists: a missing id is refused `DB3_RECORD_NOT_FOUND` (404) and nothing is created; create with `save`. A `condition` is judged first: a `patch` or `delete` with a `condition` on a missing id is refused 409 `DB3_CONDITION_NOT_MET`, not 404, with `details.current.row` `null` (the machine-readable "no such record"). A `delete` of a missing id without a `condition` is a no-op, not an error. An `increment` of a missing id is always 404 `DB3_RECORD_NOT_FOUND`, with or without a `condition`. A trigger's `refuse` is also 409 (`DB3_TRIGGER_REFUSED`, your code in `details.reason`), so tell the 409s apart by `code`, never by status. A `condition` takes the query filters, plus two forms only a condition takes: `$eqStrict` with a boolean or a number, which also compares the type (`{ done: { $eqStrict: false } }` never matches `0`, where `{ done: false }` does), and `$eq` with a point, compared by `lat` and `lng`. Guard a write against changes you didn't see with `condition: { done: { $eqStrict: false }, tags: { $notContains: "archived" }, location: { $eq: { lat: 37.7749, lng: -122.4194 } } }`.
 
 Batch writes: `create`, `patch`, `delete`, `upsert` (`constraint`: a `unique` field's name or a constraint name, as `upsertOn` takes; any other name is refused 400 `DOCUMENT_ENTRY_INVALID`, nothing written), `increment`, each with optional `condition` and `requestId`; up to 1,000 operations per call, reads included; all-or-nothing unless `atomic: false`. The writes are also limited to 1 MiB of JSON together (each run between two reads, or each operation with `atomic: false`), which a batch of larger records reaches first: 413 `DOCUMENT_ENTRY_TOO_LARGE` with `details.bytes` and `details.limitBytes`, nothing written; split it into smaller batches. Pass a `requestId` (a ULID) on any server write you may retry. A batch may also carry reads (`{ model, action: "query" | "count" | "aggregate", ... }`, taking what `query`, `count` and `aggregate` take): they run in order, each seeing the writes before it, and answer in `reads` at their `index`. A `requestId` retry answers the writes as first applied and the reads again.
 
@@ -773,21 +773,6 @@ A geo index (`kind: "geo"`, one per geo field, `idx_geo_<model>_<field>`, defaul
   try records.patch("places", id: id, ["location": nil])
 ```
 
-**Kotlin (Android):**
-
-```kotlin
-val places = client.db3.records(db3Id)
-val ferry = GeoPoint(37.7955, -122.3937)
-val place = places.put(
-  "places",
-  mapOf("name" to Db3RecordValue.Text("Ferry Building"), "location" to Db3RecordValue.Geo(ferry)),
-)
-val location = GeoPoint.fromJson(place["location"])
-
-// Db3RecordValue.Null clears the field.
-places.patch("places", place["id"]!!.jsonPrimitive.content, mapOf("location" to Db3RecordValue.Null))
-```
-
 `null` clears the field. A point a model reads is frozen — assign a new point to move it, not its `lat`/`lng`; the point you pass is taken as its numbers, so changing your object afterwards changes nothing saved. A value that isn't a point is `DB3_GEO_INVALID`, naming the record and the field; a device refuses it before sending, and a records route answers 400. A point is taken only in a field declared `geo`; elsewhere it is `DOCUMENT_ENTRY_INVALID` like any other object.
 
 ```swift
@@ -803,19 +788,6 @@ places.patch("places", place["id"]!!.jsonPrimitive.content, mapOf("location" to 
   )
 
   try await client.db3.indexes.drop(db3Id, name: index.name)
-```
-
-**Kotlin (Android):**
-
-```kotlin
-val index = client.db3.indexes.register(db3Id, Db3IndexRegistration(model = "places", field = "location", kind = "geo"))
-// index.name == "idx_geo_places_location", index.on == "both"
-println("${index.skipped} places have no point yet")
-
-// Placed on the devices only, the server keeps nothing and lists no `skipped`.
-client.db3.indexes.register(db3Id, Db3IndexRegistration(model = "places", field = "pickup", kind = "geo", on = "device"))
-
-client.db3.indexes.drop(db3Id, index.name)
 ```
 
 ```bash
@@ -849,35 +821,6 @@ primitive db3 indexes register <db3-id> --model places --field pickup --kind geo
   }
 ```
 
-**Kotlin (Android):**
-
-```kotlin
-client.db3.subscribe(db3Id).ready()
-val places = client.db3.records(db3Id)
-val ferry = GeoPoint(37.7955, -122.3937)
-
-// Within 2 km, from the copy.
-val nearby = places.count(
-  "places",
-  Json.parseToJsonElement(
-    """{"location":{"${'$'}geoWithin":{"center":{"lat":${ferry.lat},"lng":${ferry.lng}},"radiusMeters":2000}}}""",
-  ).jsonObject,
-)
-
-// The five nearest open places, nearest first, each with its distance in meters.
-val nearest = places.query(
-  "places",
-  Json.parseToJsonElement(
-    """{"${'$'}geoNear":{"field":"location","point":{"lat":${ferry.lat},"lng":${ferry.lng}},"k":5,"filter":{"open":true}}}""",
-  ).jsonObject,
-)
-val described = nearest.rows.map { row ->
-  val name = row["name"]?.jsonPrimitive?.content
-  val meters = row["_distance"]?.jsonPrimitive?.double?.roundToLong()
-  "$name: $meters m"
-}
-```
-
 A generated model's geo field takes `geoWithin(box:)` and `geoWithin(center:radiusMeters:)`; `ModelFilter.geoNear(_:point:k:maxDistanceMeters:filter:)` builds the `$geoNear` filter.
 
 ```bash
@@ -892,7 +835,6 @@ Watch out when querying by location:
 - **Where it runs.** Each side reads its own geo index: a field with none on the server is `QUERY_INDEX_NOT_ON_SERVER`, none on the device `QUERY_INDEX_NOT_ON_DEVICE` (both name `details.operator`/`details.model`/`details.field`, and `details.index` when the index lives on the other side only). A device that declined the index is `DB3_INDEX_DECLINED_ON_DEVICE`; one that couldn't build it is `DB3_INDEX_PLACEMENT_UNSUPPORTED`. The device judges every geo filter of a read, an include's too, before reading a record. Arguments that aren't a box, a circle or a point are `DB3_GEO_INVALID`.
 - **One database per read.** A device geo filter reads one database's geo index, so a model query over several databases with `$geoWithin`/`$geoNear` is refused; query each database on its own.
 - **Candidate budget.** One geo filter reads at most 200,000 entries of the index, server and device alike. A box, circle, or a `$geoNear` search, reaching more is `QUERY_GEO_BUDGET_EXCEEDED` (`details.budget`), answering nothing. Narrow the shape, or give `$geoNear` a `maxDistanceMeters`.
-- **Kotlin (Android).** The Kotlin client has no typed filter builder for any kind, geo included: build the JSON shapes above by hand as a `DocumentFilter` (a `kotlinx.serialization.json.JsonObject`), passed to `Db3Records.query`/`count` (model-free, device-answered) or `Db3Model.query`/`queryPaged`/`count` (through `client.db3.model`, also device-answered); `client.db3.indexes.register` takes `Db3IndexRegistration(kind = "geo", …)`. There is no Kotlin `client.db3.indexes.local` yet, so a Kotlin app can't list a device geo index's `status` or `skipped`, or `decline`/`accept` one.
 
 ### Limits
 
@@ -942,7 +884,7 @@ Watch out when querying by location:
 
 | Call | Does |
 |---|---|
-| `client.db3.subscribe(id)` | Handle with `available` (readable copy on device), `ready` (caught up), `state`, events, `dispose()`. `ready` rejects `DB3_READY_TIMEOUT` (30 s without progress; `subscribe(id, { readyTimeoutMs })`, Swift `Db3SubscribeOptions(readyTimeout:)`), `DB3_ACCESS_REFUSED`, `DB3_SYNC_OFF`, `DB3_DELETED` (the database was deleted), `DB3_DISPOSED` (the subscription ended first), `NOT_A_DB3` |
+| `client.db3.subscribe(id)` | Handle with `available` (readable copy on device), `ready` (caught up), `state`, events, `dispose()`. `ready` rejects `DB3_READY_TIMEOUT` (30 s without progress; `subscribe(id, { readyTimeoutMs })`, Swift `Db3SubscribeOptions(readyTimeout:)`), `DB3_ACCESS_REFUSED`, `DB3_SYNC_OFF`, `DB3_DELETED` (the database was deleted), `DB3_DISPOSED` (the subscription ended first), the server's refusal of a create made on the device (its code, e.g. `DB3_CREATE_ROLE_REQUIRED`, with the `db3Id` detail), `NOT_A_DB3` |
 | `client.db3.unsubscribe(id)` | Disposes every handle for the database |
 | `client.db3.refresh(id)` | Subscribe → caught up → dispose |
 | `client.db3.state(id)` | `{ resident, subscribed, phase, progress, rows, pendingWrites, lastSyncAt, permission, error, drift }` without subscribing |
@@ -975,7 +917,7 @@ A refusal is remembered on the device: the copy refuses writes (`WRITE_ACCESS_DE
 
 A resident copy answers reads and takes writes while unsubscribed or offline; writes queue and send at the next subscribe, in order. `db3.create` for the user's own synced database (no `custodian`) resolves at once, online or offline, with `pendingCreate` true in the state, and the client saves it under the same id in the background (`db3:created`, or `db3:create-failed` with its `id`, keeping its records). A refusal only the server decides (`DB3_TYPE_NOT_FOUND`, `DB3_TYPE_REFUSED`) arrives as that event, never as a rejection of `create`. A create overlapped by a change of signed-in user (another user's sign-in, a sign-out) rejects `INVALID_ARGUMENT` with the reason `identity-changed` and keeps nothing; create again under the new user. Await `client.db3.commitCreate` with the id to get the server's answer (`created`, or `refused` with the reason; a refused create is tried again), and `client.db3.cancelPendingCreate` drops a create the server doesn't have yet, sending nothing; `client.db3` calls that ask the server about the database (`delete` included) wait for the commit on their own, rejecting `PENDING_CREATE` offline or after 30 s; drop an unwanted pending create with `cancelPendingCreate`, not `delete`.
 
-**Offline write deadline.** A device may write offline for 7 days by default (`largeDocumentWindowDays` in `app.toml` `[app]`, 1–14). Each sync gives the copy a deadline from the server; while the database isn't `live` the state (and its `stored()` entry) reports `offlineWrites: { deadline, expired }`(`Db3OfflineWrites`, `deadline` a `Date`), kept on the device, and `db3:write-deadline` (`{ id, deadline, phase }`) fires once with `approaching` 24 hours before it and once with `expired` when it passes. Past the deadline a new write to a copy that isn't `live` throws `DOCUMENT_OFFLINE_WINDOW_EXPIRED` (`details.scope: "local"`, `details.deadline`) before anything changes on the device; reads keep working, writes made earlier stay queued, and writes work again once `live`.`JsBaoClientOptions`: `offlineWriteDeadlineLead` (seconds, default 24 h) and `offlineWriteDeadline: .report` to let late writes apply for the server to judge.The server still decides at reconnect (`db3:write-refused`): the deadline promises only that a write reaching the server before it is not refused for the window, so writes still queued when it passes can be refused once the device reconnects, and so can any write after a window shortened in `app.toml` while the device was offline or a changed device clock.
+**Offline write deadline.** A device may write offline for 7 days by default (`largeDocumentWindowDays` in `app.toml` `[app]`, 1–14). Each sync gives the copy a deadline from the server; while the database isn't `live` the state (and its `stored()` entry) reports `offlineWrites: { deadline, expired }`(`Db3OfflineWrites`, `deadline` a `Date`), kept on the device, and `db3:write-deadline` (`{ id, deadline, phase }`) fires once with `approaching` 24 hours before it and once with `expired` when it passes. Past the deadline a new write to a copy that isn't `live` throws `DOCUMENT_OFFLINE_WINDOW_EXPIRED` (`details.scope: "local"`, `details.deadline`) before anything changes on the device; reads keep working, writes made earlier stay queued, and writes work again once `live`.`JsBaoClientOptions`: `offlineWriteDeadlineLead` (seconds, default 24 h) and `offlineWriteDeadline: .report` to let late writes apply for the server to judge.The server still decides at reconnect(`db3:write-refused`). The deadline promises only that a write reaching the server before it is not refused for the window, so writes still queued when it passes can be refused once the device reconnects, and so can any write after a window shortened in `app.toml` while the device was offline or a changed device clock.
 
 ```swift
   for await event in client.stream(for: Db3WriteDeadlineEvent.self) {
@@ -1108,7 +1050,7 @@ A device write (save, patch, delete, increment) applies to the local copy and re
 | `read-write` | Read and write all records |
 | `owner` | Also share, transfer, delete |
 
-App owners/admins read, write and manage every database.
+App owners/admins manage every database's access. Their own records reads and writes follow the database: sync off (see [Sync off](#sync-off)), read and write with no grant; app-held, read with no grant; a synced database a person holds, only with a grant like anyone's.
 
 ### Sharing a synced database
 
@@ -1321,7 +1263,14 @@ Which collections a database is in: a member sees the ones they belong to, an ap
 - Group sharing changes and deletion are refused above 200 databases, and deletion also above databases × groups 400 (`COLLECTION_FANOUT_LIMIT`).
 - Custodian: who holds the collection, `user:<userId>` (that member holds `owner`) or `app` (no owner). A client's create is held by its creator; a client can't name a custodian (`403 CUSTODIAN_NOT_ALLOWED`). A function's `ctx.api.collections.create({ body: { name } })` is held by the invoking member, who can use the `owner` role directly; `body.custodian` names `"app"` or any member instead (`404 SUBJECT_USER_NOT_FOUND` for a non-member). A run with no caller (cron, webhook) must name one (`CUSTODIAN_REQUIRED`), and a run an agent drives may name `"app"` or its initiator but no other member (`SUBJECT_USER_FORBIDDEN`). The admin API (`primitive collections create --owner`) also names one.
 - Functions: `ctx.api.collections` creates, deletes and shares collections and adds databases; `ctx.api.collections.listDb3({ collectionId })` lists them, and `ctx.api.db3.listCollections({ db3Id })` lists the collections a database is in. Rules the roles don't express go in a function whose `authorize` uses `requireCollectionRole`.
-- CLI: `primitive collections create|get|delete|transfer`, `collections documents add|remove <collection-id> <db3-id>`, `collections members add|set-role|list|remove`; `primitive db3 collections list <db3-id>` for the collections a database is in.
+- CLI: `primitive collections create|get|delete|transfer`, `collections documents add|remove <collection-id> <db3-id>`, `collections db3 list <collection-id>` (paged), `collections members add|set-role|list|remove`; `primitive db3 collections list <db3-id>` for the collections a database is in.
+- `collections members add <collection-id> <email> --role <role>` adds an app user by email; any other address is invited, and the answer is `status: "pending_signup"` with the `invitationId` and `expiresAt`. `collections pending-invitations list|revoke <collection-id>` lists and cancels those invitations; a scoped login needs `write` to revoke.
+
+```bash
+primitive collections members add <collection-id> ada@example.com --role viewer
+primitive collections pending-invitations list <collection-id>
+primitive collections pending-invitations revoke <collection-id> <invitation-id>
+```
 
 ### Sharing limits
 

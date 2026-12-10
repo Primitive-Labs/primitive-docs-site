@@ -12,10 +12,13 @@
     },
     "macos": {
       "language": "swift"
+    },
+    "android": {
+      "language": "kotlin"
     }
   },
   "builtAgainst": {
-    "stampedAt": "2026-12-08",
+    "stampedAt": "2026-12-10",
     "channel": "alpha",
     "packages": {
       "js-bao-wss-client": "3.5.1",
@@ -72,6 +75,10 @@
         {
           "language": "swift",
           "file": "AGENT_GUIDE_TO_PRIMITIVE_AUTHENTICATION.swift.md"
+        },
+        {
+          "language": "kotlin",
+          "file": "AGENT_GUIDE_TO_PRIMITIVE_AUTHENTICATION.kotlin.md"
         }
       ]
     },
@@ -134,6 +141,10 @@
         {
           "language": "swift",
           "file": "AGENT_GUIDE_TO_PRIMITIVE_BLOBS.swift.md"
+        },
+        {
+          "language": "kotlin",
+          "file": "AGENT_GUIDE_TO_PRIMITIVE_BLOBS.kotlin.md"
         }
       ]
     },
@@ -198,6 +209,10 @@
         {
           "language": "swift",
           "file": "AGENT_GUIDE_TO_PRIMITIVE_USERS_AND_GROUPS.swift.md"
+        },
+        {
+          "language": "kotlin",
+          "file": "AGENT_GUIDE_TO_PRIMITIVE_USERS_AND_GROUPS.kotlin.md"
         }
       ]
     },
@@ -257,6 +272,10 @@
         {
           "language": "swift",
           "file": "AGENT_GUIDE_TO_PRIMITIVE_USER_PROPERTIES.swift.md"
+        },
+        {
+          "language": "kotlin",
+          "file": "AGENT_GUIDE_TO_PRIMITIVE_USER_PROPERTIES.kotlin.md"
         }
       ]
     },
@@ -342,6 +361,10 @@
         {
           "language": "swift",
           "file": "AGENT_GUIDE_TO_PRIMITIVE_DATABASES.swift.md"
+        },
+        {
+          "language": "kotlin",
+          "file": "AGENT_GUIDE_TO_PRIMITIVE_DATABASES.kotlin.md"
         }
       ]
     },
@@ -381,6 +404,10 @@
         {
           "language": "swift",
           "file": "AGENT_GUIDE_TO_PRIMITIVE_EMPTYING_A_MODEL.swift.md"
+        },
+        {
+          "language": "kotlin",
+          "file": "AGENT_GUIDE_TO_PRIMITIVE_EMPTYING_A_MODEL.kotlin.md"
         }
       ]
     },
@@ -435,6 +462,10 @@
         {
           "language": "swift",
           "file": "AGENT_GUIDE_TO_PRIMITIVE_NOTIFICATIONS.swift.md"
+        },
+        {
+          "language": "kotlin",
+          "file": "AGENT_GUIDE_TO_PRIMITIVE_NOTIFICATIONS.kotlin.md"
         }
       ]
     },
@@ -495,6 +526,10 @@
         {
           "language": "swift",
           "file": "AGENT_GUIDE_TO_PRIMITIVE_LOCKS.swift.md"
+        },
+        {
+          "language": "kotlin",
+          "file": "AGENT_GUIDE_TO_PRIMITIVE_LOCKS.kotlin.md"
         }
       ]
     },
@@ -624,6 +659,10 @@
         {
           "language": "swift",
           "file": "AGENT_GUIDE_TO_PRIMITIVE_SERVER_FUNCTIONS.swift.md"
+        },
+        {
+          "language": "kotlin",
+          "file": "AGENT_GUIDE_TO_PRIMITIVE_SERVER_FUNCTIONS.kotlin.md"
         }
       ]
     },
@@ -725,6 +764,10 @@
         {
           "language": "swift",
           "file": "AGENT_GUIDE_TO_PRIMITIVE_AGENTS.swift.md"
+        },
+        {
+          "language": "kotlin",
+          "file": "AGENT_GUIDE_TO_PRIMITIVE_AGENTS.kotlin.md"
         }
       ]
     },
@@ -867,6 +910,10 @@
         {
           "language": "swift",
           "file": "AGENT_GUIDE_TO_PRIMITIVE_ANALYTICS.swift.md"
+        },
+        {
+          "language": "kotlin",
+          "file": "AGENT_GUIDE_TO_PRIMITIVE_ANALYTICS.kotlin.md"
         }
       ]
     },
@@ -916,6 +963,10 @@
         {
           "language": "swift",
           "file": "AGENT_GUIDE_TO_PRIMITIVE_USAGE.swift.md"
+        },
+        {
+          "language": "kotlin",
+          "file": "AGENT_GUIDE_TO_PRIMITIVE_USAGE.kotlin.md"
         }
       ]
     },
@@ -988,6 +1039,10 @@
         {
           "language": "swift",
           "file": "AGENT_GUIDE_TO_PRIMITIVE_PERFORMANCE.swift.md"
+        },
+        {
+          "language": "kotlin",
+          "file": "AGENT_GUIDE_TO_PRIMITIVE_PERFORMANCE.kotlin.md"
         }
       ]
     },
@@ -1155,6 +1210,10 @@
         {
           "language": "swift",
           "file": "AGENT_GUIDE_TO_PRIMITIVE_RESOURCE_METADATA.swift.md"
+        },
+        {
+          "language": "kotlin",
+          "file": "AGENT_GUIDE_TO_PRIMITIVE_RESOURCE_METADATA.kotlin.md"
         }
       ],
       "prerequisites": []
@@ -1193,6 +1252,10 @@
         {
           "language": "swift",
           "file": "AGENT_GUIDE_TO_PRIMITIVE_INVITATIONS.swift.md"
+        },
+        {
+          "language": "kotlin",
+          "file": "AGENT_GUIDE_TO_PRIMITIVE_INVITATIONS.kotlin.md"
         }
       ],
       "relatedGuides": [],
@@ -1229,6 +1292,10 @@
         {
           "language": "swift",
           "file": "AGENT_GUIDE_TO_PRIMITIVE_BLOB_BUCKETS.swift.md"
+        },
+        {
+          "language": "kotlin",
+          "file": "AGENT_GUIDE_TO_PRIMITIVE_BLOB_BUCKETS.kotlin.md"
         }
       ],
       "relatedGuides": [],
@@ -1271,6 +1338,10 @@
         {
           "language": "swift",
           "file": "AGENT_GUIDE_TO_PRIMITIVE_DEPLOYING.swift.md"
+        },
+        {
+          "language": "kotlin",
+          "file": "AGENT_GUIDE_TO_PRIMITIVE_DEPLOYING.kotlin.md"
         }
       ],
       "relatedGuides": [],
@@ -1364,6 +1435,10 @@
         {
           "language": "swift",
           "file": "AGENT_GUIDE_TO_PRIMITIVE_ERROR_HANDLING.swift.md"
+        },
+        {
+          "language": "kotlin",
+          "file": "AGENT_GUIDE_TO_PRIMITIVE_ERROR_HANDLING.kotlin.md"
         }
       ]
     },
@@ -1418,6 +1493,10 @@
         {
           "language": "swift",
           "file": "AGENT_GUIDE_TO_PRIMITIVE_CLIENT_VERSIONS.swift.md"
+        },
+        {
+          "language": "kotlin",
+          "file": "AGENT_GUIDE_TO_PRIMITIVE_CLIENT_VERSIONS.kotlin.md"
         }
       ]
     },

@@ -443,11 +443,25 @@ Pending invitations are visible to whoever can list members — the owner and ma
 
 Cancel one with`client.groups.revokePendingInvitation(groupId: groupId, invitationId: entry.invitationId)`: it removes the invitation's pending add to this group only. Cancellation requires app-admin authority, being the one who created the invitation, or the owner/manager role on the group.
 
+From the CLI (a scoped login needs `write` to revoke):
+
+```bash
+primitive groups pending-invitations list <group-id>
+primitive groups pending-invitations revoke <group-id> <invitation-id>
+```
+
 ### List a user's memberships
 
 ```swift
   let memberships = try await client.groups.listUserMemberships(userId: userId)
   // [["groupId", "name", "description"?, "role", "addedAt", "addedBy"]]
+```
+
+From the CLI, a user's direct group and collection memberships, each with the user's role:
+
+```bash
+primitive groups memberships <user-id>
+primitive collections memberships <user-id>
 ```
 
 ## Group Roles
@@ -467,7 +481,7 @@ The owner is the user named by `custodian`, or nobody while `custodian` is `"app
 
 ## Groups and databases
 
-Share a synced database with a group, and every member gets the permission; access follows membership as members join and leave. The grant call is shown in [Share a database with a group](#share-a-database-with-a-group) above (permission is `"reader"` or `"read-write"` — NOT `"write"` or `"view"`). A server function grants the same way with `ctx.api.db3.grantGroupPermission({ db3Id, body: { groupId, permission } })`.
+Share a synced database with a group, and every member gets the permission; access follows membership as members join and leave. The grant call is shown in [Share a database with a group](#share-a-database-with-a-group) above (permission is `"reader"` or `"read-write"` — NOT `"write"` or `"view"`). A server function grants the same way with `ctx.api.db3.grantGroupPermission({ db3Id, body: { groupId, permission } })`. `primitive groups db3 <group-id>` lists the databases shared with a group, newest grant first, each with the group's level, a page at a time (`--limit`, `--cursor`).
 
 **Permission resolution:** A user's effective permission on a database is the **highest** across their direct grant and all their groups' grants. If a user has `reader` directly but their team has `read-write`, they get `read-write`.
 
@@ -508,30 +522,30 @@ export default defineFunction({
 });
 ```
 
-**Don't do this — common CEL footguns**, in a metadata rule:
+**Don't do this — common CEL footguns**, in a database metadata category's `readRule` or `writeRule`:
 
 ```
 // BAD — `user.appRole` does not exist in CEL. Use `user.role` or hasRole().
-read = "user.appRole == 'admin'"
+"readRule": "user.appRole == 'admin'"
 
 // GOOD — checks the caller's app role.
-read = "hasRole('admin')"
+"readRule": "hasRole('admin')"
 
 // BAD — isMemberOf returns bool, not the group. `==` is meaningless.
-read = "isMemberOf('01JD7E8V3K9Q2N6R4T5W0X1Y2Z') == '01JD7E8V3K9Q2N6R4T5W0X1Y2Z'"
+"readRule": "isMemberOf('01JD7E8V3K9Q2N6R4T5W0X1Y2Z') == '01JD7E8V3K9Q2N6R4T5W0X1Y2Z'"
 
 // GOOD
-read = "isMemberOf('01JD7E8V3K9Q2N6R4T5W0X1Y2Z')"
+"readRule": "isMemberOf('01JD7E8V3K9Q2N6R4T5W0X1Y2Z')"
 
 // BAD — memberGroups returns an array, can't compare with ==.
-read = "memberGroups() == '01JD7E8V3K9Q2N6R4T5W0X1Y2Z'"
+"readRule": "memberGroups() == '01JD7E8V3K9Q2N6R4T5W0X1Y2Z'"
 
 // GOOD — use `in` for containment.
-read = "'01JD7E8V3K9Q2N6R4T5W0X1Y2Z' in memberGroups()"
+"readRule": "'01JD7E8V3K9Q2N6R4T5W0X1Y2Z' in memberGroups()"
 
 // BAD — referencing fields not in the context (silently denies; runtime
 // errors are caught and turned into "deny").
-read = "user.email == 'admin@example.com'"   // user.email is not in context
+"readRule": "user.email == 'admin@example.com'"   // user.email is not in context
 ```
 
 ## Common Patterns

@@ -7,9 +7,10 @@ Web and native clients share one Primitive app: an app ID, environments, server 
 ```bash
 primitive init my-app --platform web,ios   # one app, both clients, one repository
 primitive init my-app --platform web       # one client: the flat standalone layout
+primitive init my-app --platform web,android   # a web client and an Android client
 ```
 
-The command creates one app and repository. Selecting both platforms creates `web/` and `ios/` directories; selecting one creates the client at the repository root. Pass `--skip-install` to defer dependency installation.
+The command creates one app and repository. Selecting several platforms creates one directory per client (`web/`, `ios/`, `android/`); selecting one creates the client at the repository root. Pass `--skip-install` to defer dependency installation.
 
 ## The layout
 
@@ -20,6 +21,7 @@ The command creates one app and repository. Selecting both platforms creates `we
   AGENTS.md                       # app-wide: this layout
   web/                            # Vue client: its own package.json, .env, AGENTS.md
   ios/                            # SwiftUI client: its own Package.swift, primitive.json, AGENTS.md
+  android/                        # Kotlin + Compose client: its own Gradle build, AGENTS.md
 ```
 
 ### Gotchas
@@ -36,6 +38,7 @@ Run init from inside the repository, pointing at the new client's directory:
 ```bash
 cd my-app
 primitive init ios --platform ios     # or just `primitive init --platform ios`
+primitive init android --platform android
 ```
 
 Init uses the app and selected environment from the nearest `primitive/config.json`, installs the client exactly as its template ships it, and leaves new files uncommitted for review. A web client's codegen already reads `db3-types/`. A Swift client builds with no data model until you point its `bao-codegen.json` at the type files (below); init prints the value for the client's directory.

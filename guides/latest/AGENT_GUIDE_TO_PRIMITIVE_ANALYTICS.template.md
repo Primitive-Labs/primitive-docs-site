@@ -438,7 +438,7 @@ Send each `nextCursor` with the same `windowDays`, filters and `testUsers` as th
 
 - **A page can be shorter than `limit` while `hasMore` is true.** A page ends on a whole second. Stop on `hasMore: false`, not on a short page.
 - **A busy second can repeat one event.** Paging returns each event at most once, except within a single second that holds more than `limit` events, where an event that arrives during the walk can repeat. Events have no id and one-second timestamps. Raise `limit` to 100 to make this rarer, and deduplicate if a repeat matters.
-- **`page` is deprecated.** `page`, and the `rows`, `page`, `page_size`, `total_rows` and `_timing` keys, are removed in the first breaking release after 2027-02-15. Read `items` and page with `cursor`. `page` cannot be combined with `limit` or `cursor` (`400`).
+- **`page` is deprecated.** `page`, and the `rows`, `page`, `page_size`, `total_rows` and `_timing` keys, will be removed. Read `items` and page with `cursor`. `page` cannot be combined with `limit` or `cursor` (`400`).
 
 ### Filtering events / events-grouped
 

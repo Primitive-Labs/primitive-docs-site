@@ -689,8 +689,12 @@ The handler's `signal` aborts when the view closes; no answer is sent after `clo
   });
 ```
 
-`view.cancel()` cancels the active turn, naming it (or `view.cancel(turnId)` for a specific
-one); a stale id is refused `AGENT_TURN_STALE`.
+```typescript
+  await view.cancel(); // the active turn, however it names itself
+```
+
+`view.cancel()` cancels the active turn, naming it; pass a turn id for a specific one (a stale
+id is refused `AGENT_TURN_STALE`).
 
 `view.uiMessages()` converts the window to AI SDK v7 `UIMessage`s (no `ai` runtime
 dependency; it targets the structural types). Platform-only fields ride in `metadata` and

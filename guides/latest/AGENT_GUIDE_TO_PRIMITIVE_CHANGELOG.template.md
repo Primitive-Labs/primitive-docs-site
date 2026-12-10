@@ -6,6 +6,36 @@ User-visible changes in each production release of the Primitive platform, newes
 
 ## Unreleased
 
+### Analytics
+
+- **Deprecated:** The event feed's numbered-page parameter `page` and its `rows`, `page`, `page_size`, `total_rows` and `_timing` keys no longer promise a removal date: they will be removed with the rest of the deprecated API. Page with `cursor` and read `items`.
+
+### Android client
+
+- An Android client in Kotlin joins the JavaScript and Swift clients: `primitive init --platform android` (or a list such as `--platform web,android`) scaffolds a Kotlin and Compose app from the Android template, and the docs and agent guides show Kotlin beside JavaScript and Swift.
+
+### Databases
+
+- In the JavaScript client, a write the server refuses because the device was offline past the window is sent again and applies when nothing it writes changed since the device last synced; a conflicting one goes to the resolver registered with `client.onStaleWriteConflict`, or waits in the list `client.staleWriteConflicts(id)` reads, and the client option `staleWrites: "refuse"` hands refused writes back in `db3:write-refused` instead.
+- A database blob, and a signed upload URL's `maxBytes`, take up to 100 MB, where they took 10 MB; an upload over 10 MB to a signed URL carries the file's SHA-256 in `X-Blob-Sha256`, which `uploadSigned` sends for you.
+- **Fixed:** In the JavaScript client, `client.evictAllLocal()` removes the device's copies of synced databases the client isn't subscribed to, where it left them on the device.
+- **Fixed:** In the JavaScript client, a database blob object's `proxyUrl` returns the database's blob download URL, the same as `downloadUrl`, where it returned a documents path.
+- **Deprecated:** The last routes of the documents and databases families that were still live are deprecated with them: `GET groups/{groupId}/documents` and `GET groups/{groupId}/databases` (list a group's databases with `GET groups/{groupId}/db3` or `primitive groups db3`), and listing, adding and removing a collection's documents (list a collection's databases with `collections.listDb3`; adding and removing have no replacement). The JavaScript and Swift members and the CLI commands over them are deprecated too: `groups.listDocuments` and `groups.listDatabases` by group id, `collections.listDocuments`, `collections.addDocument` and `collections.removeDocument`, and `primitive groups documents`, `primitive collections documents list`, `add` and `remove`, and `primitive collections import`. Each still answers as before.
+- Every deprecated route and WebSocket message names what replaces it, or says nothing does, in its summary or description, and the generated `@deprecated` notes of the server-function SDK say the same.
+
+### Server functions
+
+- **Breaking:** `config push` and `config push --dry-run` refuse a tree that holds a function still on the legacy `access` rule (an `access` line in its TOML, or no `authorize`), even an unchanged one, naming each function; its deployed version keeps running until you port it to `authorize`.
+- A db3 type's field takes `triggerBefore = true`, and each `delete` change a database change trigger's run reads carries `before`, the flagged fields the record held before it was deleted, so a trigger can update derived data from a delete without recomputing it.
+
+### Users and groups
+
+- Each user of an app gets a pseudonymous id, `psnId`, carried in their session token, and an app admin resolves one to its user with `primitive users whois <psnId>`.
+- The CLI lists and revokes a group's or collection's pending invitations with `groups pending-invitations` and `collections pending-invitations`, and a scoped login needs `write` to revoke one.
+- The CLI lists the databases shared with a group or collection (`groups db3`, `collections db3 list`) and the collections a user belongs to (`collections memberships`), and `collections members add` takes an email address, inviting one that isn't an app user yet.
+
+## 2026-12-09
+
 ### Access control
 
 - **Deprecated:** Rule sets: no rule set is evaluated, and a stored one decides no access anywhere. The rule-set routes and `POST cel/validate`, `client.ruleSets` and Swift `RuleSetsAPI`, and the `primitive rule-sets` commands are deprecated; use a function's `authorize`, group and collection roles, and bucket presets.
@@ -16,12 +46,16 @@ User-visible changes in each production release of the Primitive platform, newes
 ### Databases
 
 - **Breaking:** A bucket's blobs are reached only through its blob object, `client.blobBuckets.blobs(bucket)` in JavaScript and `blobBuckets.blobs(_:)` in Swift: the flat `upload`, `download`, `list`, `getMetadata`, `delete` and `getSignedUrl` calls that took the bucket as their first argument are removed from both clients.
+- A server function mints a signed upload URL for a database a member holds by naming the member who uploads as `uploader`, so the readers of a shared database can add a file without write access to it. A URL minted for a database is refused with `SIGNED_UPLOAD_TARGET_GONE` once the database is transferred, even away and back.
+- A member named as a slot's `uploader` uploads it through the upload queue with `signedUpload` on the database's blob object's `upload`, in the JavaScript and Swift clients: offline it is sent later, a failed attempt is retried, and it survives a restart. `blobs:upload-failed` carries the server's `lastErrorCode` for every upload.
 - A synced database's state, and its `stored()` entry, report `offlineWrites`, the time after which the server may refuse the copy's offline writes, while the database isn't `live`; `db3:write-deadline` announces it 24 hours ahead and when it passes. Past that deadline a new write fails at once with `DOCUMENT_OFFLINE_WINDOW_EXPIRED` and changes nothing on the device, by default, in the JavaScript and Swift clients; the client option `offlineWriteDeadline: "report"` keeps the earlier behavior.
 - A database's or bucket's blob object reads up to 100 blobs' metadata in one request with `getMetadataBatch`, and its `list` takes `signedUrls: true` to answer each item's signed URL, in the JavaScript and Swift clients.
+- A blob read can keep no copy on the device: `read` with `retainLocal: false` returns the bytes and stores nothing, and `evict` removes the device's copies of the named blobs (no request, works offline; a blob whose upload is queued keeps its copy), on database and bucket blob objects, in the JavaScript and Swift clients (a document blob object takes them too, deprecated with the documents family). In the JavaScript client, `downloadUrl` and `proxyUrl` take `retainLocal: false` for a URL the service worker serves without storing it; an app that copied the README service worker copies it again.
 - In Swift, a db3 query with `$geoWithin` or `$geoNear` also answers from the device's copy.
 - A database's `modifiedAt` moves when its records are written, as well as when its title, tags, metadata, type, public access or holder change: within a minute of the write, at most once a minute, so `db3 get`, the database listings and `db3 stats`' `metadataModifiedAt` show when its content last changed. Grants, group and collection changes still leave it as it is.
-- A db3 filter takes `$notContains` on a string set, matching records whose set lacks the member or is unset, in queries and write conditions (in Swift, a string-set token's `notContains(_:)`), and a write's condition takes `$eq` with a point, compared by `lat` and `lng`, to write only if the point hasn't moved.
+- A db3 filter takes `$notContains` on a string set, matching records whose set lacks the member or is unset, in queries and write conditions (in Swift, a string-set token's `notContains(_:)`), and a write's condition takes `$eqStrict` on a boolean or a number, which also compares the value's type so `false` never matches `0`, and `$eq` with a point, compared by `lat` and `lng`, to write only if the point hasn't moved.
 - A page or app uploads a file to a bucket's signed upload URL with `client.blobBuckets.uploadSigned`, and Swift gains `client.db3.uploadSigned`; in both clients a signed upload fails at once with `OFFLINE` while offline and sends nothing, and one that never reaches the server rejects with `JsBaoNetworkError`.
+- **Fixed:** A subscription's `ready` on a database created on the device whose create the server refused rejects with that refusal (such as `DB3_CREATE_ROLE_REQUIRED`) and the database's id as soon as it arrives, where it waited 30 seconds and rejected with `DB3_READY_TIMEOUT`.
 - **Fixed:** In Swift, a live db3 subscription turns `gone` with reason `permission` within seconds of the member losing access, with no write pending, and once the network returns when the access was removed while the device was offline.
 - **Fixed:** A bucket upload whose filename, content type, uploader and tags take more than 2,048 bytes is refused with 400 `BLOB_METADATA_TOO_LARGE`, naming the field, and stores nothing, where it failed with an undocumented error after the whole file was sent.
 
@@ -70,6 +104,7 @@ User-visible changes in each production release of the Primitive platform, newes
 ### API and clients
 
 - **Breaking:** The admin API no longer serves the history reads of retired workflows and scripts: `GET /admin/api/apps/{appId}/workflows` and `GET /admin/api/apps/{appId}/scripts`, with their item and config reads, `GET /admin/api/apps/{appId}/step-runs/{runId}`, `GET /admin/api/apps/{appId}/users/{userId}/workflow-runs` and `POST /admin/api/llm/generate-evaluator-workflow` answer `404`. Read a function run's steps with `GET /admin/api/apps/{appId}/functions/{functionId}/runs/{runId}/steps`. No client or CLI member changes.
+- **Fixed:** A client that stays offline through several reconnect attempts connects again when the network returns, in the JavaScript and Swift clients, where its connection could turn off for good; a `CONNECTION_DISABLED` error's `details.reason` says why the connection is off (`signed_out`, `turned_off_by_app`, `offline` or `auth_failed`).
 
 ## 2026-12-04
 

@@ -212,6 +212,22 @@ export default defineFunction("send-reminder", {
 
 An admin's own call and a tool call driven by an admin's turn both pass `users`; a tool call driven by a member's turn is denied on either door. Give `agents` a function of its own to admit a caller the `users` rule would refuse.
 
+### Porting an `access` rule
+
+A function deployed before `authorize` runs under its stored `access` rule, which is being removed. `config push` (and `--dry-run`) refuses a tree holding one — a TOML with an `access` line, or an entry with no `authorize` — changed or not, names each function, and pushes nothing; `config diff` shows it Invalid. The deployed version keeps running. Give it the matching `authorize`, then delete the `access` line:
+
+| `access` expression | `authorize` |
+|---|---|
+| `"true"` | `requireSignedIn()` |
+| `"false"` | `allowCallers({})` |
+| `isMemberOf('<group id>')` | `requireMember(() => "<group id>")` |
+| An admin-only rule | `requireMember(() => ADMINS_GROUP_ID)` — a group the app keeps for its admins |
+
+App roles are going away, so model an app's admins as a group and keep its id where the function reads it; the table uses no role check.
+
+- **`"true"` is not `allowAnyone()`.** `"true"` admitted signed-in callers; `allowAnyone()` makes no check, and a writing function using it needs `public = true`, which also admits signed-out callers. Port `"true"` to `requireSignedIn()`.
+- **No admin bypass.** A stored rule let admins through whatever it said; `authorize` admits only who it names. A cron or webhook function lists `manual: true` in `allowCallers` to stay startable by hand.
+
 ### `ctx.reauthorize()`
 
 A task run's `ctx.auth` is the value resolved at its start, on every step and every resume after a `step.sleep`, whatever changed since. `ctx.reauthorize()` runs `authorize` again for the same user, with the same input, against current data: it resolves the fresh value (`ctx.auth` is unchanged) or throws the deny as `fail` would, with its code. It runs under the same read budget, and works in a request handler too:

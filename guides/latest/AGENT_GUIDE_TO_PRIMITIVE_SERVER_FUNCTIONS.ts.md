@@ -43,8 +43,8 @@ export default defineFunction("greet", {
 });
 ```
 
-Every version pushed today must define `authorize` beside the handler — a
-version with none is refused `FUNCTION_AUTHORIZE_REQUIRED` at push. `input`
+Every function must define `authorize` beside the handler — a tree holding one
+with none does not push (see [Pushing](#pushing)). `input`
 lists the keys the handler reads, and `input: []` says it reads none; with no
 list, push refuses the function unless its TOML declares a trigger, and every
 caller's call is refused `FUNCTION_INPUT_LIST_MISSING`. See
@@ -105,6 +105,12 @@ a version. It preserves authored sources for `config pull`.
 - The server loads each new version once with no network and no credentials.
   Module-level code that throws, awaits I/O, or runs long refuses that
   function's push with `FUNCTION_PROBE_FAILED`; keep such work in the handler.
+- A tree that holds a function still on the legacy `access` rule (an `access`
+  line in its TOML, or an entry with no `authorize`) does not push, changed or
+  not: push and `--dry-run` name each one, `config diff` shows it Invalid, and
+  nothing in the tree is applied. The deployed version keeps running. Port it
+  ([Access Control: Porting an `access` rule](AGENT_GUIDE_TO_PRIMITIVE_ACCESS_CONTROL.md#porting-an-access-rule));
+  re-activate a legacy version with `functions activate`, not by pushing.
 - A failed function build can leave other configuration changes applied.
 - An agent whose tool names a function that failed to build or typecheck, and
   that the app does not hold (never pushed, or archived), is not pushed. Its
@@ -432,7 +438,7 @@ Gotchas:
 
 ### Authorization
 
-A function's `authorize` method is the authorization point — see [Access Control: The authorize method](AGENT_GUIDE_TO_PRIMITIVE_ACCESS_CONTROL.md#the-authorize-method) for the full contract: how it runs on every door (an HTTP call, an agent tool call, a trigger fire, a nested start), what it reads, and the helpers that cover most cases. It fails closed: a version with no `authorize` is refused at push, and a caller `authorize` denies gets `403` with the deny's code.
+A function's `authorize` method is the authorization point — see [Access Control: The authorize method](AGENT_GUIDE_TO_PRIMITIVE_ACCESS_CONTROL.md#the-authorize-method) for the full contract: how it runs on every door (an HTTP call, an agent tool call, a trigger fire, a nested start), what it reads, and the helpers that cover most cases. It fails closed: a version with no `authorize` is refused at push, and a caller `authorize` denies gets a uniform `403` `FUNCTION_ACCESS_DENIED`, whatever the deny's code (only an exposed `NOT_FOUND` answers `404`).
 
 Function operations use app authority, not the caller’s data permissions.
 Check the caller's access explicitly when acting on a caller-supplied database ID.
@@ -1538,7 +1544,7 @@ writers = ["user", "function"]         # optional: the batch's writer kind must 
 skip.self = true                       # optional: leave out what this function, and what its trigger runs start, wrote
 ```
 
-Each batch of writes a database of that type accepts — a device's synced writes, a function's or the CLI's records call — starts one task run. A bulk load starts none. The batch is the `db3` arm of `ctx.trigger`: `{ kind: "db3", db3Id, type, triggerId, from, to, principal, writer, origin, changes: [{ l, model, id, kind }] }` (`principal` is the writer or `null`; `l` is that change's log number, within `from`..`to`; `kind` is `create`, `update` or `delete`): keys, not values — read records through `ctx.db3(ctx.trigger.db3Id, ctx.trigger.type)`.
+Each batch of writes a database of that type accepts — a device's synced writes, a function's or the CLI's records call — starts one task run. A bulk load starts none. The batch is the `db3` arm of `ctx.trigger`: `{ kind: "db3", db3Id, type, triggerId, from, to, principal, writer, origin, changes: [{ l, model, id, kind, before?, beforeOmitted? }] }` (`principal` is the writer or `null`; `l` is that change's log number, within `from`..`to`; `kind` is `create`, `update` or `delete`). Read records through `ctx.db3(ctx.trigger.db3Id, ctx.trigger.type)`; a deleted record is gone by then, so a delete carries the fields its type flags as `before` (see [What a deleted record held](#what-a-deleted-record-held)).
 
 `ctx.trigger.writer` is the batch's writer kind, `"user"`, `"function"` or `"system"`, as hook rules read `user.writer`, and `ctx.trigger.origin` is `{ function, db3TriggerId }`: the key of the function whose code made the write, and the db3 trigger whose run made it, directly or through a function it started with `ctx.functions.start` at any depth (`null` when none). `origin.db3TriggerId === ctx.trigger.triggerId` means this trigger's own run caused the batch. Every write operation (save, patch, delete, increment, delete or patch by filter, batch) reports the same values for its path:
 
@@ -1598,6 +1604,60 @@ skip.functions = ["remove-account"]
 ```
 
 - **A watcher that writes the database it watches re-triggers itself**, bounded only by `ratePerMinute`. Declare `skip.self = true`; `writers` cannot tell its writes from a cron's or a webhook's, which are `"system"` too.
+
+#### What a deleted record held
+
+Flag the fields a run needs from a deleted record with `triggerBefore = true` (a `string`, `number`, `boolean`, `date` or `id` field; at most 8 per model, their names totalling at most 192 bytes, or push refuses the type):
+
+```toml
+[models.transactions.fields.accountId]
+type = "id"
+triggerBefore = true
+```
+
+Each `delete` change of the model carries `before`: those fields as the record held them before the write that deleted it, under current names (`null` kept, a field it never had absent, `{}` for none). Creates, updates and deletes of unflagged models carry nothing. A records batch that patches then deletes a record reports the pre-batch value; separate writes in one batch report what the earlier ones left. At most 512 bytes of `before` and `beforeOmitted` per change: values are kept in name order while they fit, and the rest are named in `beforeOmitted`. In a keyed `defineFunction`, `change.before` is typed as the model's fields after `change.model` is checked.
+
+```typescript
+import { allowCallers, assertTrigger, defineFunction } from "primitive-functions";
+
+// Keeps each account's total as transactions come and go. The type flags
+// `accountId` and `amount` with `triggerBefore = true`, so a delete says
+// which account it took how much from. One run can hold a create and then a
+// delete of the same transaction: the total never counted it, so the pair
+// adds nothing.
+export default defineFunction("account-totals", {
+  input: [],
+  authorize: allowCallers({ db3: true }),
+  handler: async (_input, ctx) => {
+    assertTrigger(ctx, "db3");
+    const ledger = ctx.db3(ctx.trigger.db3Id, "ledger");
+    const transactions = ledger.model("transactions");
+    const accounts = ledger.model("accounts");
+    const created = new Set<string>();
+    for (const change of ctx.trigger.changes) {
+      if (change.model !== "transactions") continue;
+      if (change.kind === "create") {
+        created.add(change.id);
+      } else if (change.kind === "delete") {
+        if (created.delete(change.id)) continue; // created in this run, never counted
+        const { accountId, amount } = change.before ?? {};
+        if (typeof accountId === "string" && typeof amount === "number") {
+          await accounts.increment(accountId, { total: -amount });
+        }
+      }
+    }
+    // The rows still there after the batch: a deleted one reads as null.
+    for (const id of created) {
+      const row = await transactions.get(id);
+      if (row && typeof row.accountId === "string" && typeof row.amount === "number") {
+        await accounts.increment(row.accountId, { total: row.amount });
+      }
+    }
+  },
+});
+```
+
+- **A long flagged value can be left out of `before`.** When `beforeOmitted` names a field, recompute what depends on it from the source model; flag short values (ids, numbers, dates).
 
 ### Webhook verification schemes
 
