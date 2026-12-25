@@ -443,6 +443,7 @@ variables no longer validating against the agent's current input schema (`403`
 unused 90 days (no longer live). A marked tool whose function loses `authorize` is hidden from
 `tools/list` and refused in `tools/call`; function push itself gains no refusal for it.
 
+
 ## Turn context and events
 
 `turnContext.function` runs as the turn's initiator (`ctx.trigger.kind === "context"`) with
@@ -907,7 +908,7 @@ primitive prompts tests run-all advisor
 
 | Key | Meaning |
 | --- | --- |
-| `history` | JSON text, oldest first: `user` (`text`), `assistant` (`text` and/or `calls`), `tool` (`callId` with `output` or `error`), `event` (`kind`, `refersTo`, `data`). The last `user` entry is the current turn. |
+| `history` | JSON text, oldest first: `user` (`text` and/or `files`), `assistant` (`text` and/or `calls`), `tool` (`callId` with `output` or `error`), `event` (`kind`, `refersTo`, `data`). The last `user` entry is the current turn. |
 | `context` | `turn.*` for the round, as a send carries it. |
 | `timezone` | `turn.timezone`; `now` renders in it. |
 | `locale` | `turn.locale`. |
@@ -917,9 +918,36 @@ primitive prompts tests run-all advisor
 `inputVariables` are the session's variables (`input.*`), checked against
 `[prompt.inputSchema]`. `expectedOutputPattern` and `expectedOutputContains` check the round's
 text, and `evaluatorPromptKey` judges it with a chat prompt that reads `{{ input }}`,
-`{{ output }}`, `{{ calls }}` and `{{ history }}`. Each run records a `Round completed` check
+`{{ output }}`, `{{ calls | json }}` and `{{ history | json }}`. Each run records a `Round completed` check
 with the stop reason and the calls made, and a `Calls <tool>` or `No tool call` check for the
 assertions.
+
+To test how the agent treats an attached file, put the file in the folder named after the case,
+here `advisor.tests/reads-a-bill/bill.pdf`, and name it on the `user` entry with the media type
+the model is told:
+
+```toml
+# primitive/dev/prompts/advisor.tests/reads-a-bill.toml
+[test]
+name = "reads-a-bill"
+inputVariables = '{"householdId": "h1"}'
+expectedOutputContains = '["58.27"]'
+
+[test.agent]
+history = '''[
+  {
+    "role": "user",
+    "text": "What is the total on this bill?",
+    "files": [{"filename": "bill.pdf", "mediaType": "application/pdf"}]
+  }
+]'''
+context = '{"plan": "Cut dining out by 15%"}'
+```
+
+The model, and an evaluator prompt, get the files of the last `user` entry. A file on an earlier
+entry reaches the model as the text `[file: <name> (<type>, <N> bytes)]`, as in a session. The
+files follow a send's rules: `config push` refuses a type or size a member could not send, and a
+file the folder does not hold.
 
 ### Watch out when writing a test case
 

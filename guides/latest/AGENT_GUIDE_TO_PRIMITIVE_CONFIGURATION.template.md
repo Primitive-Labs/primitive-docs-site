@@ -571,7 +571,7 @@ The scopes are `read`, `write`, `admin`, `data:read` and `data:write`:
 | `write` | Changing configuration, setting and deleting secrets, raising the protection level, deleting an `internal` app you're an admin of, deploying and activating functions and prompts, changing groups, collections and their members, creating and renaming databases, moving who holds a database, group or collection |
 | `data:read` | Reading database records, files and sharing (admin API, app API, WebSocket) |
 | `data:write` | Changing database records and files, sharing a database |
-| `admin` | Deleting `default` and `protected` apps and users, removing collaborators, minting, listing and revoking a member's access tokens, hard deletes, lowering the protection level from `protected` |
+| `admin` | Deleting `default` and `protected` apps, users and (with `data:write`) databases, removing collaborators, minting, listing and revoking a member's access tokens, hard deletes, lowering the protection level from `protected` |
 
 None implies another; a command needs every scope its route declares. The
 data scopes guard direct access only: a token holding `write` can deploy and
@@ -580,12 +580,13 @@ token's data scopes are.
 
 **Protected apps.** On an app whose level is `protected`, anything beyond
 `read` and `data:read` needs a step-up pinned to that app, even from a login
-pinned to it; a pinned CI session needs none. Only the app's own level counts:
-a `default` or `internal` app, including the `internal` child of a protected
-app, never needs a step-up. Lowering the level from `protected` also needs
-`admin`.
-An admin of an `internal` app deletes it with `write`, with no step-up (an
-admin of a parent app counts for its child apps); anyone else needs `admin`.
+pinned to it; a pinned CI session needs none. Only the app's own level counts,
+so writing to the `internal` child of a protected app needs no step-up. On a
+`default` or `internal` app, a step-up is only for what needs `admin`. Lowering
+the level from `protected` also needs `admin`.
+An admin of an `internal` app deletes it with `write`, and its databases with
+`data:write`, with no step-up (an admin of a parent app counts for its child
+apps); anyone else needs `admin`.
 
 A pin also reaches the pinned app's child apps: a login pinned to an app
 creates its children (with no step-up, even under a `protected` parent) and
@@ -598,22 +599,25 @@ Ask the user to run the command a refusal prints:
 ```bash
 primitive login --step-up --scope write --app <app-id>
 primitive login --step-up --scope admin
+primitive login --step-up --scope admin,data:write   # before primitive db3 delete
 ```
 
 Deleting a `default` or `protected` app, removing a
 collaborator, and lowering the protection level need
-`admin`; a step-up holds it only when asked for. The login page asks for Approve, and Google re-prompts for `admin`. A
+`admin`; deleting a database of a `default` or `protected` app needs `admin`
+and `data:write`. A step-up holds `admin` only when asked for. The login page
+asks for Approve, and Google re-prompts for `admin`. A
 command refused for lacking `admin`, or by a protected app, retries once with
 the stored step-up; `primitive logout` ends both. A step-up ends when the login
 it was made from is revoked or expires.
 
 **Primitive Console.** A user who signs in to Primitive Console
 (`console.primitiveapi.com`) gets a session scoped the same way: `read`,
-`write` and `data:read` by default, pinned to the app they're working in.
-`admin` comes only from a step-up there too — confirming an action that
-needs it sends the browser back to the sign-in page and returns to the same
-screen, with nothing written first — and it lasts 15 minutes, the same as a
-CLI step-up.
+`write` and `data:read` by default, pinned to no app — it reaches every app
+they're an admin of. `admin` comes only from a step-up, pinned to the app
+they're working in — confirming an action that needs it sends the browser
+back to the sign-in page and returns to the same screen, with nothing
+written first — and it lasts 15 minutes, the same as a CLI step-up.
 
 **A narrower token** for a script or an agent, at most 1 hour:
 
@@ -635,7 +639,9 @@ PRIMITIVE_TOKEN=<token> primitive config push
 
 A session from `primitive auth sessions create` lasts 90 days, at most 1 year.
 It is always pinned, never holds `admin`, and cannot be refreshed or derive
-tokens. To log in as yourself without a browser, pipe a refresh token on stdin:
+tokens. So it cannot delete a database of a `default` or `protected` app; have
+a server function make an unattended delete. To log in as yourself without a
+browser, pipe a refresh token on stdin:
 
 ```bash
 primitive token --refresh | primitive -e <env> login --token-stdin

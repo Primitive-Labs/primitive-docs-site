@@ -443,6 +443,53 @@ variables no longer validating against the agent's current input schema (`403`
 unused 90 days (no longer live). A marked tool whose function loses `authorize` is hidden from
 `tools/list` and refused in `tools/call`; function push itself gains no refusal for it.
 
+{{#lang ts}}
+### Building the consent page {{ status: area:mcp }}
+
+An assistant with no token sends the member's browser to the agent's authorize endpoint, which
+redirects to `consentUrl` with the request's id in an `mcp_request` query parameter. Decide it
+with `client.mcp`, from the app's own web client:
+
+```ts
+const requestId = new URLSearchParams(location.search).get("mcp_request")!;
+const request = await client.mcp.getRequest(requestId);
+// Lead with the host of request.client.clientId — the platform fetched it from
+// there, so it's the one fact to trust. name, uri and logoUri are only the
+// client's own, unchecked claims (any can be null). Then request.agentName,
+// request.scopes ({ name, description }[]) and request.expiresAt.
+
+const { redirectUrl } = await client.mcp.approve(requestId, {
+  scopes: request.scopes.map((scope) => scope.name),
+  variables: { householdId: "h1" },
+});
+location.href = redirectUrl; // or, to refuse: (await client.mcp.deny(requestId)).redirectUrl
+```
+
+- `client.clientId` is the URL of the client's metadata document, which the platform fetched from
+  that host — show the host first. `client.name`, `client.uri` and `client.logoUri` can be null
+  and are only what that document says; any site can call itself "Claude" there.
+- `getRequest`'s `scopes` are the ones the client asked for, or every scope the agent declares
+  when it asked for none; `requestedScopes` is the client's own list, possibly empty.
+- The platform, not the page, validates the decision: `approve` rejects with 400 for a granted
+  scope the agent does not declare, or — once the client asked for specific scopes — one outside
+  them; 400 for variables that fail the agent's input schema; 409 `MCP_CONNECTION_LIMIT` at 20
+  live connections (the request can still be decided afterward).
+- A request already decided, expired (10 minutes after the assistant started it), or whose agent
+  is gone rejects `getRequest`, `approve` and `deny` alike; send the browser to each answer's
+  `redirectUrl` so the assistant learns the outcome.
+
+### Letting a member manage their connections {{ status: area:mcp }}
+
+```ts
+const connections = await client.mcp.listConnections(); // the signed-in member's own, newest first
+await client.mcp.revokeConnection(connections[0].connectionId);
+```
+
+A revoked connection's client is refused from its next request and must be approved again to
+reconnect; `listConnections` never answers another member's connections, including ones an app
+admin made with the CLI.
+{{/lang}}
+
 ## Turn context and events
 
 `turnContext.function` runs as the turn's initiator (`ctx.trigger.kind === "context"`) with
@@ -801,7 +848,7 @@ primitive prompts tests run-all advisor
 
 | Key | Meaning |
 | --- | --- |
-| `history` | JSON text, oldest first: `user` (`text`), `assistant` (`text` and/or `calls`), `tool` (`callId` with `output` or `error`), `event` (`kind`, `refersTo`, `data`). The last `user` entry is the current turn. |
+| `history` | JSON text, oldest first: `user` (`text` and/or `files`), `assistant` (`text` and/or `calls`), `tool` (`callId` with `output` or `error`), `event` (`kind`, `refersTo`, `data`). The last `user` entry is the current turn. |
 | `context` | `turn.*` for the round, as a send carries it. |
 | `timezone` | `turn.timezone`; `now` renders in it. |
 | `locale` | `turn.locale`. |
@@ -811,9 +858,36 @@ primitive prompts tests run-all advisor
 `inputVariables` are the session's variables (`input.*`), checked against
 `[prompt.inputSchema]`. `expectedOutputPattern` and `expectedOutputContains` check the round's
 text, and `evaluatorPromptKey` judges it with a chat prompt that reads `{{ input }}`,
-`{{ output }}`, `{{ calls }}` and `{{ history }}`. Each run records a `Round completed` check
+`{{ output }}`, `{{ calls | json }}` and `{{ history | json }}`. Each run records a `Round completed` check
 with the stop reason and the calls made, and a `Calls <tool>` or `No tool call` check for the
 assertions.
+
+To test how the agent treats an attached file, put the file in the folder named after the case,
+here `advisor.tests/reads-a-bill/bill.pdf`, and name it on the `user` entry with the media type
+the model is told:
+
+```toml
+# primitive/dev/prompts/advisor.tests/reads-a-bill.toml
+[test]
+name = "reads-a-bill"
+inputVariables = '{"householdId": "h1"}'
+expectedOutputContains = '["58.27"]'
+
+[test.agent]
+history = '''[
+  {
+    "role": "user",
+    "text": "What is the total on this bill?",
+    "files": [{"filename": "bill.pdf", "mediaType": "application/pdf"}]
+  }
+]'''
+context = '{"plan": "Cut dining out by 15%"}'
+```
+
+The model, and an evaluator prompt, get the files of the last `user` entry. A file on an earlier
+entry reaches the model as the text `[file: <name> (<type>, <N> bytes)]`, as in a session. The
+files follow a send's rules: `config push` refuses a type or size a member could not send, and a
+file the folder does not hold.
 
 ### Watch out when writing a test case
 

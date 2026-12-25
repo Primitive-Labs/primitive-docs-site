@@ -314,7 +314,7 @@ The server assigns the group's id, a ULID, and returns it as `groupId` in the re
 
 `groups.list()` returns a paginated `{ items: GroupInfo[], nextCursor?, hasMore? }`. `ListGroupsOptions` supports `limit`, `cursor`, and `includeSystem: true` to include platform-managed internal groups (e.g. `_col-reader`/`_col-writer` backing collection sharing) — filtered out by default; only set it for admin tooling. Its `type` filter is deprecated and matched against the group's hidden stored type, not a live taxonomy.
 
-`groups.get()` returns `{ appId, groupId, name, description?, memberCount, custodian, settings, createdAt, createdBy, modifiedAt }` (`custodian` is `"user:<userId>"` or `"app"`, `null` on a group from before custody). `update()` takes optional `name`, `description` and/or `settings`. `delete()` ends access through the group at once and removes its memberships and grants: within the call (`200 { success: true }`) for a small group, in the background after `202 { success: true, status: "deleting" }` for a large one.
+`groups.get()` returns `{ appId, groupId, name, description?, memberCount, custodian, settings, createdAt, createdBy, modifiedAt }` (`custodian` is `"user:<userId>"` or `"app"`, `null` on a group from before custody). `update()` takes optional `name`, `description` and/or `settings`. `delete()` ends access through the group at once and removes its memberships and grants: within the call (`200 { success: true }`) for a small group, in the background after `202 { success: true, status: "deleting" }` for a large one. Its result carries that `status`, so check `result.status` for `"deleting"` to tell a cleanup still running from a finished delete.
 
 ## Managing Members
 

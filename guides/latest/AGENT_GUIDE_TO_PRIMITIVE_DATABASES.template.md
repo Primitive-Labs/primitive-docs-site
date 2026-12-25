@@ -705,7 +705,10 @@ The save's own promise stays pending through a re-send and a registered resolver
 `ttlMs` evicts copies unused for that long: a positive number of milliseconds, a fraction included; leave it unset for no TTL. `0`, a negative or a non-finite `ttlMs` is refused the same way. A copy another tab holds is kept and counts too. The policy merges into the one set before, so pass `maxDocs: undefined` or `ttlMs: undefined` to lift an earlier limit. `client.evictAllLocal()` evicts every copy `stored()` lists except subscribed ones and local-only databases, unsent writes discarded (`db3:evicted` with `reason: "explicit"`); `evictAllLocal({ onlySynced: true })` also keeps a copy with unsent writes or still being created.
 {{/lang}}
 {{#lang swift}}
-`ttl` evicts copies unused for that long: a positive number of seconds, a fraction included; `nil` is no TTL. `0`, a negative or a non-finite `ttl` is refused the same way. `client.db3.setRetentionPolicy` throws the refusal; assigning a refused policy to `client.retentionPolicy` leaves it unchanged and logs an error.
+`ttl` evicts copies unused for that long: a positive number of seconds, a fraction included; `nil` is no TTL. `0`, a negative or a non-finite `ttl` is refused the same way. `client.db3.setRetentionPolicy` throws the refusal; assigning a refused policy to `client.retentionPolicy` leaves it unchanged and logs an error. `await client.evictAllLocal()` evicts every copy `stored()` lists except subscribed ones and local-only databases, unsent writes discarded (`.db3Evicted` with reason `.explicit`); `evictAllLocal(options: EvictAllLocalOptions(onlySynced: true))` also keeps a copy with unsent writes or still being created.
+{{/lang}}
+{{#lang kotlin}}
+`client.evictAllLocal()` evicts every copy `stored()` lists except subscribed ones and local-only databases, unsent writes discarded (`JsBaoEvent.Db3Evicted`); `evictAllLocal(EvictAllLocalOptions(onlySynced = true))` also keeps a copy with unsent writes or still being created.
 {{/lang}}
 
 **Local-only databases.** `client.db3.create` with `localOnly: true` keeps a database on this device only: nothing of it is ever sent, now or in a later session. Writes are judged on the device with the database's own codes (unique keys, upserts, conditions, increments) and accepted at once, so `pendingWrites` stays 0 and `confirm: true` resolves at once. A subscription is `live` at once, `stored()` lists it with `localOnly: true`, `client.db3.indexes` works on the device, and it survives restarts for the same user.
@@ -740,7 +743,7 @@ Only `client.db3.delete(id)` (nothing sent; `DB3_HELD` while another tab holds i
 Only `client.db3.delete(id)` (nothing sent) and `logout(wipeLocal: true)` remove it. `evictAllLocal` and the retention policy keep it, and it counts toward no `maxDocs` cap. Another user signing in on the device does not see it; its own user sees it again.
 {{/lang}}
 {{#lang kotlin}}
-Only `client.db3.delete(id)` (nothing sent) and `logout(LogoutOptions(wipeLocal = true))` remove it. The retention policy keeps it, and it counts toward no `maxDocs` cap. Another user signing in on the device does not see it; its own user sees it again. Any `client.request` whose path or JSON body names it is refused `DB3_LOCAL_ONLY` before it is sent.
+Only `client.db3.delete(id)` (nothing sent) and `logout(LogoutOptions(wipeLocal = true))` remove it. `evictAllLocal` and the retention policy keep it, and it counts toward no `maxDocs` cap. Another user signing in on the device does not see it; its own user sees it again. Any `client.request` whose path or JSON body names it is refused `DB3_LOCAL_ONLY` before it is sent.
 {{/lang}}
 
 A `DB3_DISPOSED` rejection carries a `reason` in its details saying why the subscription ended: `disposed` (`dispose()`), `destroyed` (the client was destroyed; `subscribe` on a destroyed client throws the same), `identity-changed` (a sign-out, or another user signed in: subscribe again under the new user) or `evicted` (the local copy was removed).

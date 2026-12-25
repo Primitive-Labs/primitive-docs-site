@@ -1002,6 +1002,7 @@ A resident copy answers reads and takes writes while unsubscribed or offline; wr
 ```
 
 `setRetentionPolicy` with `maxDocs` keeps at most that many of the copies `stored()` lists, subscribed ones included, evicting the least recently used first (`db3:evicted` with `reason: "retention"`). A copy's last use is the later of its last open and the end of its last subscription (a dispose, a sign-out, or the client shutting down). A subscribed copy, one with unsent writes and one still being created (`pendingCreate`) are never evicted and still count, so the device may keep more. `maxBytes` never removes a database copy. `maxDocs` is a positive integer; leave it unset for no cap. `0`, a negative or a non-integer is refused with `INVALID_ARGUMENT`, and the policy stays as it was.
+`client.evictAllLocal()` evicts every copy `stored()` lists except subscribed ones and local-only databases, unsent writes discarded (`JsBaoEvent.Db3Evicted`); `evictAllLocal(EvictAllLocalOptions(onlySynced = true))` also keeps a copy with unsent writes or still being created.
 
 **Local-only databases.** `client.db3.create` with `localOnly: true` keeps a database on this device only: nothing of it is ever sent, now or in a later session. Writes are judged on the device with the database's own codes (unique keys, upserts, conditions, increments) and accepted at once, so `pendingWrites` stays 0 and `confirm: true` resolves at once. A subscription is `live` at once, `stored()` lists it with `localOnly: true`, `client.db3.indexes` works on the device, and it survives restarts for the same user.
 
@@ -1046,7 +1047,7 @@ On open, the device compares this build's declarations with the ones the copy ho
 
 Copy whose declarations can't be read: writes are refused `DB3_TYPE_REFUSED` (`details.unreadable`) until a build that declares the type opens it, checks the records and installs its declarations.
 
-Only `client.db3.delete(id)` (nothing sent) and `logout(LogoutOptions(wipeLocal = true))` remove it. The retention policy keeps it, and it counts toward no `maxDocs` cap. Another user signing in on the device does not see it; its own user sees it again. Any `client.request` whose path or JSON body names it is refused `DB3_LOCAL_ONLY` before it is sent.
+Only `client.db3.delete(id)` (nothing sent) and `logout(LogoutOptions(wipeLocal = true))` remove it. `evictAllLocal` and the retention policy keep it, and it counts toward no `maxDocs` cap. Another user signing in on the device does not see it; its own user sees it again. Any `client.request` whose path or JSON body names it is refused `DB3_LOCAL_ONLY` before it is sent.
 
 A `DB3_DISPOSED` rejection carries a `reason` in its details saying why the subscription ended: `disposed` (`dispose()`), `destroyed` (the client was destroyed; `subscribe` on a destroyed client throws the same), `identity-changed` (a sign-out, or another user signed in: subscribe again under the new user) or `evicted` (the local copy was removed).
 

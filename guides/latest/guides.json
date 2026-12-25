@@ -18,7 +18,7 @@
     }
   },
   "builtAgainst": {
-    "stampedAt": "2026-12-23",
+    "stampedAt": "2026-12-24",
     "channel": "alpha",
     "packages": {
       "js-bao-wss-client": "3.5.1",

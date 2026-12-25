@@ -107,6 +107,7 @@ With no `input` list, push refuses the function unless its TOML declares a trigg
 |---|---|
 | `FUNCTION_INPUT_LIST_REQUIRED` | Push: `authorize`, no `input` list, no trigger. Add `input: [...]`, or `input: []` when the handler reads no input |
 | `FUNCTION_INPUT_LIST_MISSING` | A caller-door call (invoke or task start, nested start, `--as system`, agent tool) to a version with `authorize` and no `input` list: `409` once `authorize` allows (the tool door: `AGENT_TOOL_FAILED` with this prefix); the handler doesn't run. Declare `input`, push again |
+| `FUNCTION_AUTHORIZE_MISSING` | A caller's call (invoke or task start, `--as system`) to a version with no `authorize`: `409`, nothing runs. [Port it](#porting-an-access-rule), push |
 | `FUNCTION_INPUT_LIST_INVALID` | Not an array of strings, a repeated key, over 64 keys, or a key that is empty, over 64 characters, or outside `[A-Za-z0-9_$.-]` |
 | `FUNCTION_INPUT_KEY_UNDECLARED` | A listed key isn't an `inputSchema` property; names the key and the declared properties |
 | `FUNCTION_INPUT_SCHEMA_REQUIRED` | `input` lists a key, but `inputSchema` declares no object properties |
@@ -222,7 +223,7 @@ A member of the editors group's own call and a tool call driven by their turn bo
 
 ### Porting an `access` rule
 
-A function deployed before `authorize` runs under its stored `access` rule, which is being removed. `config push` (and `--dry-run`) refuses a tree holding one — a TOML with an `access` line, or an entry with no `authorize` — changed or not, names each function, and pushes nothing; `config diff` shows it Invalid. The deployed version keeps running. Give it the matching `authorize`, then delete the `access` line:
+`authorize` is the only gate. A version deployed without one refuses its callers with `409 FUNCTION_AUTHORIZE_MISSING`; an agent tool call reads `AGENT_TOOL_FUNCTION_NOT_PUSHED`, and a context or history function fails the turn. Its cron, webhook and nested-start runs still run. `config push` (and `--dry-run`) refuses a tree holding a TOML with an `access` line or an entry with no `authorize`, changed or not, names each function, and pushes nothing; `config diff` shows it Invalid. Give it the matching `authorize`, then delete the `access` line:
 
 | `access` expression | `authorize` |
 |---|---|
@@ -233,7 +234,7 @@ A function deployed before `authorize` runs under its stored `access` rule, whic
 App roles are going away, so a rule that singled out a role ports to a group check: create a group for the purpose and keep its id where the function reads it; the table uses no role check.
 
 - **`"true"` is not `allowAnyone()`.** `"true"` admitted signed-in callers; `allowAnyone()` makes no check, and a writing function using it needs `public = true`, which also admits signed-out callers. Port `"true"` to `requireSignedIn()`.
-- **No role gives an implicit pass.** A stored rule let a role through whatever it said; `authorize` admits only who it names — app users are always `"member"`. Put whichever group should pass in the check with `requireMember()`. A cron or webhook function lists `manual: true` in `allowCallers` to stay startable by hand.
+- **No role gives an implicit pass.** An `access` rule let a role through whatever it said; `authorize` admits only who it names — app users are always `"member"`. Put whichever group should pass in the check with `requireMember()`. A cron or webhook function lists `manual: true` in `allowCallers` to stay startable by hand.
 
 ### `ctx.reauthorize()`
 
@@ -277,7 +278,7 @@ primitive functions authorize --cases --all          # run every case file in th
 
 `--trigger manual` needs `--user` (the admin who'd start the run) and reads `auth.user.role` as `admin`; `--trigger function:<key>` needs the parent function's key; a bare `--trigger tool` defaults the tool name to the function's own key. Exit codes: `0` allow, `1` deny (`authorize-error` — a throw, timeout, or bad return value — included), `2` no check ran (a refusal, or a version with no `authorize`).
 
-**Case files**: `functions/<key>.auth.json`, a JSON array of `{ name, user?, role?, trigger?, runtime?, input?, expect: "allow"|"deny", code?: "FORBIDDEN"|"NOT_FOUND"|"INVALID" }` (`name` required and unique; `code` only with `"expect": "deny"`). `--cases`/`--cases --all` print a table (`CASE EXPECT GOT CODE MS READS RESULT`, `FUNCTION` added for `--all`) and a `N passed, M failed` line, and exit non-zero on a failure. Not a push gate — wire it into your own CI step.
+**Case files**: `functions/<key>.auth.json`, a JSON array of `{ name, user?, role?, trigger?, runtime?, input?, expect: "allow"|"deny", code?: "FORBIDDEN"|"NOT_FOUND"|"INVALID" }` (`name` required and unique; `code` only with `"expect": "deny"`). `--cases`/`--cases --all` print a table (`CASE EXPECT GOT CODE MS READS RESULT`, `FUNCTION` added for `--all`) and a `N passed, M failed` line, and exit non-zero on a failure. Not a push gate — wire it into your own CI step, with a CI session that holds `read` and `data:read` (`primitive auth sessions create --name <name> --scope read,data:read --app <app-id>`).
 
 **Fixture aliases**: a bare `"@name"` in `--user`/`user` or anywhere inside `--input`/`input` resolves from a fixture map; `"@@"` escapes a literal `@`. Never uploaded — the bundler refuses a build that reads one. A committed environment's map is `primitive/<env>/auth-fixtures.json`, committed beside `app.toml`. A [child app](AGENT_GUIDE_TO_PRIMITIVE_CONFIGURATION.md)'s map is its own, machine-local file beside its sync baseline (`<slug>.auth-fixtures.json`) — never the parent's, not even as a fallback, because a child shares the tree but not the data; `apps children delete` removes it with the child's other local state.
 
