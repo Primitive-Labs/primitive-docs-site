@@ -45,11 +45,13 @@ maxLength = 64
 ```
 
 ```ts
-import { defineFunction, requireRole } from "primitive-functions";
+import { defineFunction, requireMember } from "primitive-functions";
+
+const BILLING_GROUP_ID = "01JD7E8V3K9Q2N6R4T5W0X1Y2Z";
 
 export default defineFunction({
   input: ["paymentIntent"],
-  authorize: requireRole("admin"),
+  authorize: requireMember(() => BILLING_GROUP_ID),
   handler: async (input: { paymentIntent: string }, ctx) => {
     const response = await ctx.integrations.call("stripe", {
       method: "POST",

@@ -104,28 +104,53 @@ You don't author the Fastfile — the template ships it, parameterized off `proj
 
 The iOS lanes use the API key for signing and upload. The macOS beta lane requires an Xcode account for automatic signing. All build lanes use the app’s `Package.resolved` revisions.
 
-### 6. Register the app on App Store Connect (one-time)
+Every lane regenerates the Xcode project before it builds, resolving the Primitive environment the same way `pnpm build --env` does — `PRIMITIVE_ENV`, then `primitive env use`'s machine-local selection, then the committed default. Set `PRIMITIVE_ENV` on the lane itself to build against a [test app or production](AGENT_GUIDE_TO_PRIMITIVE_CONFIGURATION.md#test-and-production-apps) without changing the machine's selection — steps 8 and 9 below do this for a TestFlight build and an App Store submission.
 
-Done once per app, before the first upload.
+### 6. One bundle ID per app
+
+The test app and production need their own bundle id each — one App Store Connect app per id — so testers run a dedicated build and the App Store submission is a different app from day one. The template ships one target with one bundle id in `project.yml`. Give the test app its own id with a second build configuration:
+
+```yaml
+configs:
+  Debug: debug
+  Release: release
+  Release-Test: release
+
+targets:
+  PrimitiveAppTemplate:
+    settings:
+      configs:
+        Release-Test:
+          PRODUCT_BUNDLE_IDENTIFIER: com.primitivelabs.PrimitiveAppTemplate.test
+```
+
+Regenerate the project (`bash scripts/regenerate-project.sh`) after editing.
+
+**Gotcha:** the shipped `ios beta` and `ios release` lanes both build the target's default `Release` configuration and read its bundle id out of `project.yml`'s first match (`project_yml_value` in the Fastfile), so as shipped they only know the production id. Edit the `beta` lane in `fastlane/Fastfile` to pass `configuration: "Release-Test"` to `build_app`, and the test id (rather than `project_yml_value("PRODUCT_BUNDLE_IDENTIFIER")`) to `app_store_export_options`'s provisioning-profile lookup; leave `release` building `Release` and the production id as shipped.
+
+### 7. Register the apps on App Store Connect (one-time)
+
+Done once per bundle id, before its first upload.
 
 1. [App Store Connect → Apps → +](https://appstoreconnect.apple.com/apps) → New App.
 2. Pick **iOS**; set name, primary language, bundle ID (must match `PRODUCT_BUNDLE_IDENTIFIER` in `project.yml` — register a missing ID at [developer.apple.com/account/resources/identifiers](https://developer.apple.com/account/resources/identifiers/list)), SKU (any unique string).
 3. Choose **Full Access**.
+4. Repeat for the other bundle id.
 
-### 7. Ship a TestFlight build
+### 8. Ship a TestFlight build
 
 ```bash
-bundle exec fastlane bump type:patch      # bumps version + build, regenerates xcodeproj
-bundle exec fastlane ios beta             # archives, exports, uploads
+bundle exec fastlane bump type:patch                    # bumps version + build, regenerates xcodeproj
+PRIMITIVE_ENV=prod-test bundle exec fastlane ios beta   # archives the test bundle id against the test app, exports, uploads
 ```
 
 Wait for App Store Connect to process the build, then assign testers. External testing may require Beta App Review.
 
-### 8. Submit to the App Store
+### 9. Submit to the App Store
 
 ```bash
 bundle exec fastlane bump type:minor
-bundle exec fastlane ios release
+PRIMITIVE_ENV=prod bundle exec fastlane ios release      # archives the production bundle id against production
 ```
 
 The release lane uploads and submits the app for review. Complete metadata and screenshots in App Store Connect first; the lane skips their upload.

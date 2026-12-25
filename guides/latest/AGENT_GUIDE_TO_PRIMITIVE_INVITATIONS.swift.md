@@ -7,7 +7,7 @@ Guidelines for AI agents implementing app membership: access modes, invitations 
 ### App invitations (quota / create / list / cancel)
 
 ```swift
-  // The caller's remaining invite quota (admins/owners are unlimited)
+  // The caller's remaining invite quota (a console admin is unlimited)
   let quota = try await client.invitations.quota()
 
   // Invite someone to the app by email
@@ -74,17 +74,19 @@ In `domain` mode, the allowed domains are carried on the app's `allowedDomains` 
 
 ### The waitlist
 
-For `invite-only` apps, `waitlistEnabled` defaults to `true`: visitors who try to sign up leave their email, and admins invite them when capacity allows — one at a time or in batches.
+For `invite-only` apps, `waitlistEnabled` defaults to `true`: visitors who try to sign up leave their email, and console admins invite them when capacity allows — one at a time or in batches.
 
 ```bash
-primitive waitlist list                                  # who's waiting
+primitive waitlist list                                  # who's waiting, oldest first (one page)
+primitive waitlist list --search ada@ [--limit 50]       # entries whose email starts with ada@
+primitive waitlist list --cursor '<nextCursor>'          # the next page (keep the same --search)
 primitive waitlist invite <waitlist-id> --send-email [--signup-url <url>]  # invite one entry
 primitive waitlist bulk-invite --ids <id>,<id> [--send-email]  # invite the entries you name
 primitive waitlist bulk-invite --count 10 [--send-email] # invite the next N in line
 primitive waitlist remove <waitlist-id>                  # drop an entry
 ```
 
-`--ids` and `--count` are exclusive; an ID that is no longer on the waitlist is named in a warning and skipped. `--send-email` delivers the invitation email; `--signup-url` overrides the link the email points at. Inviting off the waitlist mints an `AppInvitation` for that email — the same primitive `invitations.create` produces.
+`--search` matches the start of the email, ignoring case, and lists matches in email order; continue a page with the `--cursor` it prints and the same `--search`. `--ids` and `--count` are exclusive; an ID that is no longer on the waitlist is named in a warning and skipped. `--send-email` delivers the invitation email; `--signup-url` overrides the link the email points at. Inviting off the waitlist mints an `AppInvitation` for that email — the same primitive `invitations.create` produces.
 
 ---
 
@@ -92,33 +94,34 @@ primitive waitlist remove <waitlist-id>                  # drop an entry
 
 ### API surface
 
-Use `create`, `list`, `get`, `delete`, `quota`, and `accept` to manage invitations. Admins and owners manage all invitations; members manage their own. See the examples below and the generated client reference for signatures.
+Use `create`, `list`, `get`, `delete`, `quota`, and `accept` to manage invitations. A console admin (or a server function's dispatch) manages every invitation; a member manages only the ones they created. See the examples below and the generated client reference for signatures.
 
 The invitation email is stored trimmed and lowercased; a case variant of a member or pending email is refused as a duplicate (`USER_ALREADY_MEMBER`, `INVITATION_PENDING`).
 
-From the CLI, as an app admin:
+From the CLI, as a console admin:
 
 ```bash
-primitive users invite alice@example.com [--role admin] [--json]   # --json prints the inviteToken
-primitive users invitations list [--limit <n>] [--cursor <c>]     # status + accept link per invitation
+primitive users invite alice@example.com [--json]                # --json prints the inviteToken
+primitive users invitations list [--limit <n>] [--cursor <c>]     # newest first; status + accept link per invitation
+primitive users invitations list --status pending --email ali     # filter: pending|expired|accepted, address start
 primitive users invitations preview <invite-token> [--json]       # what the token shows before sign-in
-primitive users invitations revoke <invitation-id> --yes          # admin role: also deletes its console admin invitation
+primitive users invitations revoke <invitation-id> --yes          # also removes every deferred grant it carries
 ```
 
-`invitations list` prints each pending invitation's accept link, `<baseUrl>/invite/accept?inviteToken=<token>`; with no `[app].baseUrl` in `app.toml` it reads `unavailable` (`acceptLink: null` in `--json`). The admin console's Invitations tab copies the same link for a pending invitation.
+`invitations list` prints each pending invitation's accept link, `<baseUrl>/invite/accept?inviteToken=<token>`; with no `[app].baseUrl` in `app.toml` it reads `unavailable` (`acceptLink: null` in `--json`). The admin console's Invitations tab copies the same link for a pending invitation. A filtered page (`--status`, `--email`) can be short or empty while `hasMore`; follow `nextCursor` with the same flags.
 
 A server function invites through `ctx.api.invitations` (everything but `accept`, member role only) — see [Server Functions — Inviting someone with no account](AGENT_GUIDE_TO_PRIMITIVE_SERVER_FUNCTIONS.md#inviting-someone-with-no-account).
 
-### Admin / member create
+### Console-admin / member create
 
-Admins/owners can invite at any role; members can invite only at `role: "member"` and only when `memberInvitationsEnabled` is true (check `quota()` first). `sendEmail` defaults to `false` — when `true` the server delivers a default invitation email, otherwise you deliver the `inviteToken` yourself. `source` (≤64 chars) and `note` are optional audit/admin-UI metadata; `expiresAt` overrides the default expiry. `initialProperties` (function, admin API and CLI only) seeds the invitee's user properties — see the [User Properties guide](AGENT_GUIDE_TO_PRIMITIVE_USER_PROPERTIES.md#invitations).
+An invitation's `role` is always `"member"` now — `admin` and `owner` are refused, whoever asks (#6968). A console admin (or a function's dispatch) invites with no quota; a member invites only when `memberInvitationsEnabled` is true (check `quota()` first). `sendEmail` defaults to `false` — when `true` the server delivers a default invitation email, otherwise you deliver the `inviteToken` yourself. `source` (≤64 chars) and `note` are optional audit/admin-UI metadata; `expiresAt` overrides the default expiry. `initialProperties` (function, admin API and CLI only) seeds the invitee's user properties — see the [User Properties guide](AGENT_GUIDE_TO_PRIMITIVE_USER_PROPERTIES.md#invitations).
 
 ```swift
-  // Admins/owners: any role
+  // Console admin: no quota
   _ = try await client.invitations.create(
     params: CreateInvitationParams(
       email: "alice@example.com",
-      role: "member" // or "admin" / "owner" (admin/owner only)
+      role: "member"
     )
   )
 
@@ -147,7 +150,7 @@ Admins/owners can invite at any role; members can invite only at `role: "member"
 
 ### Member invitations + quotas
 
-By default only admins/owners can invite. Two app fields control member invitations:
+By default only a console admin can invite. Two app fields control member invitations:
 
 | Field | Meaning |
 |-------|---------|
@@ -156,7 +159,7 @@ By default only admins/owners can invite. Two app fields control member invitati
 
 Set both in the `[invitations]` table of `app.toml` — `enabled` and `limit` (`0` = unlimited) — and apply with `primitive config push --only app`.
 
-`quota()` returns `{ used: 0, limit: 0, remaining: 0, unlimited: false }` for a member when `memberInvitationsEnabled` is `false` — treat that as "no quota, hide the button." Admins/owners always get `unlimited: true` and are exempt from the limit. Members can only invite at `role: "member"`; passing `"admin"`/`"owner"` is rejected.
+`quota()` returns `{ used: 0, limit: 0, remaining: 0, unlimited: false }` for a member when `memberInvitationsEnabled` is `false` — treat that as "no quota, hide the button." A console admin (or a function's dispatch) always gets `unlimited: true` and is exempt from the limit. `role` is always `"member"`; passing `"admin"`/`"owner"` is rejected, whoever asks.
 
 ### Server error codes (in the HTTP error body)
 
@@ -175,7 +178,7 @@ Check `quota()` before showing the invitation form. Handle server codes using th
 
 Capture the `inviteToken` from the mint response if you need to build accept URLs later — the deferred-result fields above carry it on the same call that creates the grant.
 
-To resend an invitation, fetch it with `get()` and build a URL from its `inviteToken`. Only an app admin, owner, or the original inviter can read it.
+To resend an invitation, fetch it with `get()` and build a URL from its `inviteToken`. Only a console admin (or a function's dispatch), or the original inviter, can read it.
 
 ```swift
   let inv = try await client.invitations.get(invitationId: invitationId)
@@ -246,7 +249,7 @@ Deferred grants are re-validated at resolution time. In a `domain`-restricted ap
   }
 ```
 
-Databases (`client.db3.permissions(db3Id)`), groups and collections each have the pair. The grantor, an app owner or admin, and on a group or collection anyone who manages its members, may revoke; anyone else gets 403. A share already resolved at signup answers 409 `ALREADY_RESOLVED`.
+Databases (`client.db3.permissions(db3Id)`), groups and collections each have the pair. The grantor, a console admin, and on a group or collection anyone who manages its members, may revoke; anyone else gets 403. A share already resolved at signup answers 409 `ALREADY_RESOLVED`.
 
 ### Listing pending invitations
 

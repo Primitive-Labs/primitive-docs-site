@@ -6,7 +6,7 @@ Notifications create a durable inbox entry and can send push alerts to registere
 
 ## Sending
 
-Send from a server function with `ctx.api.notifications.send` — sending requires app-admin permission, so the function's own `authorize` decides who may trigger it:
+Send from a server function with `ctx.api.notifications.send`. The function's own `authorize` decides who may trigger it:
 
 ```ts
 import { defineFunction, requireSignedIn } from "primitive-functions";
@@ -45,7 +45,6 @@ A resolved call is not full delivery: check `results[].status` per channel. Insi
 | `client.notifications.unreadCount()` | `{ unreadCount }` | Bounded scan (capped at 250 rows) — an approximation for very large inboxes, not a maintained counter. |
 | `client.notifications.markRead(notificationId)` | `NotificationInfo` | Idempotent — marking an already-read row again just returns it. |
 | `client.notifications.markAllRead()` | `{ updated }` | Scans up to 10 pages of 250 rows each. |
-| `client.notifications.send(params)` | `{ results: NotificationSendResult[], deduplicated?, deduplicatedChannels? }` | **Requires app admin permission** — a member-level caller gets `403`. |
 | `client.notifications.registerDevice(params)` | `PushDeviceInfo` | Upsert by token — re-registering the same token refreshes metadata instead of duplicating. |
 | `client.notifications.listDevices()` | `{ items: PushDeviceInfo[] }` | Caller's own devices only. |
 | `client.notifications.unregisterDevice(token)` | `{ deleted }` | Call on logout so a signed-out device stops receiving pushes for that account. |
@@ -102,7 +101,7 @@ The inbox and device calls (`list`, `unreadCount`, `markRead`, `markAllRead`, `l
 
 ## Idempotency and Deduplication
 
-Pass `idempotencyKey` (a plain string, caller-chosen) on `send()` — from the client or from a function — to make a repeat call safe:
+Pass `idempotencyKey` (a plain string, caller-chosen) on `send` to make a repeat call safe:
 
 - **Full dedupe.** If every requested channel already has a terminal outcome under that key, the call returns immediately with `deduplicated: true` and the prior `results` — nothing is re-sent.
 - **Partial dedupe.** If some channels are done and others still need a retry, the call re-sends only the channels that need it and reports `deduplicatedChannels: string[]` naming the ones served from the prior send.
@@ -113,19 +112,21 @@ Without an `idempotencyKey`, every retry re-sends every requested channel from s
 
 ## Rate Limiting
 
-Sends are capped **per app, per hour, per channel**: 5,000 in-app notifications and 1,000 push dispatches. Each requested channel is checked independently, so a multi-channel send only blocks the channel(s) actually over their limit — the rest deliver normally. Only when **every** requested channel is blocked does the call throw `NotificationRateLimitError` (`limit`, `resetAt`). Waiting out the window is the caller's job; retrying immediately cannot succeed.
+Sends are capped **per app, per hour, per channel**: 5,000 in-app notifications and 1,000 push dispatches. Each requested channel is checked independently, so a multi-channel send only blocks the channel(s) actually over their limit — the rest deliver normally. Only when **every** requested channel is blocked does the call reject, with status `429` and a message naming the limit and when it resets. Waiting out the window is the caller's job; retrying immediately cannot succeed.
 
 ## Errors
 
-| Error | Thrown when | HTTP (REST) |
-|---|---|---|
-| `UnsupportedChannelError` | `channels` is empty, or names a channel outside `"in-app" \| "ios" \| "android"` | 400 |
-| `NotificationTargetNotFoundError` | `target.userId` is not a member of the app | 404 |
-| `NotificationRateLimitError` | Every requested channel was blocked by its hourly quota | 429 |
+A refused `ctx.api.notifications.send` rejects with a `PrimitivePlatformError`. Branch on its `status`; `message` says what was wrong.
+
+| `status` | Refused when |
+|---|---|
+| `400` | `title`, `body` or `target.userId` is missing, `expiresAt` is not an ISO date, or `channels` is empty or names a channel outside `"in-app" \| "ios" \| "android"` |
+| `404` | `target.userId` is not a member of the app |
+| `429` | Every requested channel was blocked by its hourly quota |
 
 ## Gotchas {#footguns}
 
-- **`send()` needs app admin permission**, not just app membership. A member-level caller gets `403` — this is deliberate (unrestricted member-level send would let any signed-in user spam the tenant's push/in-app quota).
+- **The function's `authorize` is the only gate on who triggers a send.** `send` accepts any member as `target.userId` and every send counts against the app's hourly quota, so gate the function and restrict the target.
 - **Don't rely on the `notification` WS event as your only read path.** It's a best-effort live mirror; a disconnected recipient misses it entirely. Always back it with `list()` / `unreadCount()` for the authoritative state.
 - **Set `idempotencyKey` on any send a caller or a task step might retry.** Without it, retries are at-least-once — expect duplicate inbox rows and duplicate push alerts, not a clean no-op.
 - **A "delivered" push channel result can still need a retry.** When a user has multiple device tokens and only some fail retryably, the channel's overall `status` can read `"delivered"` while `tokenAttempts` shows a token that still needs a resend — check `tokenAttempts` yourself before treating a `"delivered"` status as fully done.

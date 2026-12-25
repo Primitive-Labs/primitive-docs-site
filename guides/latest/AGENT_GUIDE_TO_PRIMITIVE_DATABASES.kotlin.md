@@ -11,7 +11,7 @@ Every database is **synced** (the default) or has **sync off**. Decide per datab
 | | Synced | Sync off |
 |---|---|---|
 | Where data lives | A full copy on every subscribing device; the first open downloads it all (one-time), then only changes arrive | Server only; nothing downloaded |
-| Reads and writes | Local: instant, offline-capable, live updates, concurrent edits merge | A request per call, through your server functions (and app admins) |
+| Reads and writes | Local: instant, offline-capable, live updates, concurrent edits merge | A request per call, through your server functions (and console admins) |
 | Access | Whole-database grants: users, groups, link, whole app; the data model is multi-user from the start | No member access; each function checks the caller and returns only their slice |
 | Fits | Data a person or group uses together: a user's lists or budget, a team's project, a chat channel, a small catalog | Large datasets each user needs a slice of (securities master, order history); per-person rules (grades, buyer/seller views) |
 
@@ -90,7 +90,7 @@ A model needs no `id` field; every record gets one, minted on create.
 
 ## Types
 
-A type is the schema for every database of that type, every client, and every function. `primitive config create db3-type <name>` scaffolds one; `primitive config fields db3-type` lists the top-level keys. Pushing and deleting types is for app admins and owners, and a type takes no rule set: push refuses a type file with a `ruleSetName` or `ruleSetId` line, and `PUT db3-types/{name}` refuses a `ruleSetId` with `DB3_TYPE_RULE_SET_UNSUPPORTED`. Delete the line, or run `primitive config pull`, which rewrites the file without it.
+A type is the schema for every database of that type, every client, and every function. `primitive config create db3-type <name>` scaffolds one; `primitive config fields db3-type` lists the top-level keys. Pushing and deleting types is for console admins, and a type takes no rule set: push refuses a type file with a `ruleSetName` or `ruleSetId` line, and `PUT db3-types/{name}` refuses a `ruleSetId` with `DB3_TYPE_RULE_SET_UNSUPPORTED`. Delete the line, or run `primitive config pull`, which rewrites the file without it.
 
 | Table / key | Meaning |
 |---|---|
@@ -104,19 +104,19 @@ A type is the schema for every database of that type, every client, and every fu
 | `[models.<key>.relationships.<rel>]` | `type` = `refersTo` \| `hasMany` (`model`, `related_id_field`, optional `order_by_field`, `order_direction`) or `hasManyThrough` (`model`, `join_model`, `join_model_local_field`, `join_model_related_field`) |
 | `[triggers.<key>] triggers = [...]` | `{ on = "create"\|"update"\|"save", when = "<CEL>", set = { field = "<CEL>" } }` or `refuse = { code = "…", message = "…" }` |
 
-**Defaults.** A `default` is written on create. A scalar field with a literal default (not a string set, not a generator such as `"$now"`, not a string starting with `$`) reads the default whenever the stored value is missing, `null` or of another kind (judged as stored: `"5"` in a number field, `1` in a boolean field) on every read: the generated web and iOS models, `ctx.db3` and the record routes, a database filling from the type revision it holds. It is typed non-optional there (web model, iOS model, the function `Db3` row and the row projection an `outputSchema` ref inlines); a create may omit it, and a typed write of `null` to it does not compile. In a document with Yjs state a stored `0` or `1` in a boolean field still reads `false` or `true`. A database record without a string set reads the set's default. The read stores nothing: a saved `null` stays `null`, a change trigger's payload and socket sync carry the stored row, and a read that selects fields (a query's or an include's `projection`) fills only those and never adds back a field it leaves out. Filters, sorts, counts, aggregates and cursors compare stored values: `{ completed: false }` misses a record stored without `completed`; add `{ completed: { $exists: false } }` under `$or`. An `include` relates records by stored keys, never by a filled default. A page of a typed database is measured with its defaults filled, so it can end earlier.
+**Defaults.** A `default` is written on create. A scalar field with a literal default (not a string set, not a generator such as `"$now"`, not a string starting with `$`) reads the default whenever the stored value is missing, `null` or of another kind (judged as stored: `"5"` in a number field, `1` in a boolean field) on every read: the generated web and iOS models, `ctx.db3` and the record routes, a database filling from the type revision it holds. It is typed non-optional there (web model, iOS model, the function `Db3` row and the row projection an `outputSchema` ref inlines); a create may omit it, and a typed write of `null` to it does not compile. A database record without a string set reads the set's default. The read stores nothing: a saved `null` stays `null`, a change trigger's payload and socket sync carry the stored row, and a read that selects fields (a query's or an include's `projection`) fills only those and never adds back a field it leaves out. Filters, sorts, counts, aggregates and cursors compare stored values: `{ completed: false }` misses a record stored without `completed`; add `{ completed: { $exists: false } }` under `$or`. An `include` relates records by stored keys, never by a filled default. A page of a typed database is measured with its defaults filled, so it can end earlier.
 
 Trigger and `autoPopulatedFields` expressions see `user.userId`, `user.writer`, `record.*`, `database.id`, `now()` and `lookup()`. A rule never writes `id`. `user.writer` is `"user"` (a member's device or API call, or a function acting `asUser`), `"function"` (a server function someone invoked; `user.userId` is that member) or `"system"` (cron, webhook, database change, `--as system`; `user.userId` is `sys:<appId>`). Keep members off a model only your functions write with `{ on = "save", when = "user.writer == 'user'", refuse = { code = "PIPELINE_ONLY" } }`. It stops saves and batches, not a bulk load by anyone with write access: a guard against app mistakes, not an access boundary (for that, a sync-off database only functions write). A `refuse` reaches the writer as `DB3_TRIGGER_REFUSED` with your code in `error.details.reason`; values a rule stamps come back as `appliedFields` (server calls) and sync to devices with the record. Reading a field the record lacks is an error, not `false`: a refusing trigger whose `when` errors refuses the write with reason `TRIGGER_EVALUATION_FAILED`, and a `set` trigger's is skipped, so guard optional fields (`has(record.status) && record.status == 'blocked'`). `has()` takes a path that starts at a name; for a looked-up record's field write `lookup('m', record.ref).?field.hasValue()`. Push refuses an expression that can never be evaluated, naming the trigger and the failing term.
 
 **Typed databases.** Create with `type` (`client.db3.create({ type })`, `primitive db3 create --type`), or attach later with `primitive db3 type attach <db3-id> <type>` / `client.db3.setType(id, type)`; a type is never detached. On a typed database, a model the type doesn't declare is refused `DB3_MODEL_NOT_DECLARED`, the type's indexes, constraints and rules apply to every writer (a bulk load skips the rules; see Bulk loading), and a client's own model declaration is not installed. An attach over records that break the type is refused `DB3_TYPE_REFUSED` with `details.reasons`.
 
-**Untyped databases.** Without a type, a database's indexes and unique constraints come from the declarations of the clients that write it. A client declares to an untyped database only the models it uses there: models its copy holds records of; a model it first writes there (declared just before the write); models bound to it with `BaseModel.setModelDefaultDb3(model, id)` (Swift: `client.setModelDefaultDb3(model, id)`); and, when it is the client's default (`BaseModel.setDefaultDb3(id)`; Swift: `client.setDefaultDb3(id)`), every model without a default database of its own. A model used only in other databases, runtime additions (`client.registerModel`; Swift: `client.registerModels`) included, is not declared there. To have a model's indexes and unique constraints in force before its first record, bind it with `setModelDefaultDb3` before subscribing.
+**Untyped databases.** Without a type, a database's indexes and unique constraints come from the declarations of the clients that write it. A client declares to an untyped database only the models it uses there: models its copy holds records of; a model it first writes there (declared just before the write); models bound to it with `setModelDefaultDb3(model, id)` on one of the app's model classes (Swift: `client.setModelDefaultDb3(model, id)`); and, when it is the client's default (`Note.setDefaultDb3(id)`; Swift: `client.setDefaultDb3(id)`), every model without a default database of its own. A model used only in other databases, runtime additions (`client.registerModel`; Swift: `client.registerModels`) included, is not declared there. To have a model's indexes and unique constraints in force before its first record, bind it with `setModelDefaultDb3` before subscribing.
 
-**Changing a type.** Edit and `primitive config push`; the push reaches every database of the type in the background (`primitive db3-types push-status <type>`, `db3-types list`, `db3-types get <type>`). What to write: to add, write the new model, field or enum value (also safe: making a field optional, `indexed`/`unique`/`default`/`description` edits; a field newly `indexed`/`unique` is indexed everywhere); to stop using a field, retire it (below); to rename a field, `storedAs` (below); to change a field's type, add a new field and copy the values (below); to remove outright, the override (below). Once a database of the type exists, push refuses `DB3_TYPE_NOT_APPEND_ONLY` (409, `details.reasons[]` = `{ path, change, reason }`, nothing written), and each refusal has its alternative: a removed field (retire it), a removed model (leave it declared, or the override), a changed field `type` (a new field plus a copy), a removed `enum` value (keep the value; stop writing it), a field made `required` or a new `required` field in an existing model (add it optional, with a `default`), a changed vector `dims`/`element` (a new vector field). `config push` checks every type before writing any and prints each reason; with no database of the type, everything pushes. To push one anyway: set `[app] allowFieldRemoval = true` in `app.toml`, push, then `primitive config push --allow-field-removal` (HTTP: `?allowFieldRemoval=true`; refused `DB3_TYPE_FIELD_REMOVAL_NOT_ENABLED` unless the route's own app has the stored setting `true`, so another app's setting never applies; a type with `allowLocalOnly = true` refuses with the flag too). The override removes only the declaration: stored values stay, server reads still return them and builds that declare the field still read them; retire a field to hide its values. A database whose records break an allowed revision (e.g. a new `unique` over duplicates) refuses it and keeps its old revision; `push-status` names it, `primitive db3-types push <type> --retry <run-id>` retries after the fix.
+**Changing a type.** Edit and `primitive config push`; the push reaches every database of the type in the background (`primitive db3-types push-status <type>`, `db3-types list`, `db3-types get <type>`). What to write: to add, write the new model, field or enum value (also safe: making a field optional, `indexed`/`unique`/`default`/`description` edits; a field newly `indexed`/`unique` is indexed everywhere); to stop using a field, retire it (below); to rename a field, `storedAs` (below); to change a field's type, add a new field and copy the values (below); to remove outright, the override (below). Once a database of the type exists, push refuses `DB3_TYPE_NOT_APPEND_ONLY` (409, `details.reasons[]` = `{ path, change, reason }`, nothing written), and each refusal has its alternative: a removed field (retire it), a removed model (leave it declared, or the override), a changed field `type` (a new field plus a copy), a removed `enum` value (keep the value; stop writing it), a field made `required` or a new `required` field in an existing model (add it optional, with a `default`), a changed vector `dims`/`element` (a new vector field). `config push` checks every type before writing any and prints each reason; with no database of the type, everything pushes. To push one anyway: set `[app] allowFieldRemoval = true` in `app.toml`, push, then `primitive config push --allow-field-removal`, with or without the line still in `app.toml` (under the flag a file without the line keeps the stored setting; one with `allowFieldRemoval = false`, or a stored setting that is off, stops the push before anything is applied) (HTTP: `?allowFieldRemoval=true`; refused `DB3_TYPE_FIELD_REMOVAL_NOT_ENABLED` unless the route's own app has the stored setting `true`, so another app's setting never applies; a type with `allowLocalOnly = true` refuses with the flag too). The override removes only the declaration: stored values stay, server reads still return them and builds that declare the field still read them; retire a field to hide its values. A database whose records break an allowed revision (e.g. a new `unique` over duplicates) refuses it and keeps its old revision; `push-status` names it, `primitive db3-types push <type> --retry <run-id>` retries after the fix.
 
 **Retiring a field.** Three pushes, each a field key: `deprecated = true` (still read and written; generated `@deprecated` / `@available(*, deprecated)`; type writes answer `deprecatedFields: ["<model>.<field>"]`), then `cleared = true` beside it (needs `deprecated`; refused with `required = true`), then the name moves into the model's `removedFields = ["<field>"]` (a tombstone: never declared again in that model by any type of the app, never removed; deleting the last type that declares the model, with no database of it, releases the name). A cleared or removed field is left out of every read and generated model, reads as unset in filters, sorts and aggregates, is stripped from writes (an old build's write is accepted, not refused), and a record's stored value is dropped on its next write or read. Refusals are `DB3_TYPE_NOT_APPEND_ONLY` with `change` `cleared-field-in-use` (a compound unique constraint, trigger, `autoPopulatedFields` or `timestamps` names it), `cleared-field-required` (clearing a field stored `required` on a type with databases; push it optional and ship that build first), `cleared-field-defaulted` (clearing a field stored with a `default` on a type with databases, even when the same push drops the default; push it without the default and ship that build first), `field-tombstoned-without-clear`, `tombstoned-name-declared` or `tombstone-removed`; all but `cleared-field-required` and `cleared-field-defaulted` carry `always: true` and hold with no database and under `--allow-field-removal`. A database holding a registered index over several fields, or a vector index, that names the field refuses the clearing revision (`DB3_TYPE_REFUSED`): `DELETE /indexes/<name>`, then `db3-types push <type> --retry <run-id>`. Removing `cleared = true` un-clears: the write answers `unclearedFields`, server reads return values not yet dropped, dropped registered indexes are not restored, and a device keeps its local copy until it next downloads the database whole. `db3-types get <type>` prints `Deprecated`, `Cleared` and `Removed` rows, each `<model>.<field>`. Clearing is not erasure.
 
-**Renaming a field.** Change the key and add `storedAs = "<old name>"` (e.g. `[models.tasks.fields.dueAt]` with `storedAs = "due"`); records, indexes and older builds keep the stored name, nothing is rewritten. Later renames change the key again and keep `storedAs`; a field may take back a former name. Type writes answer `renamedFields: [{ model, storedAs, from, to }]`; `GET db3-types/:name` answers `formerNames` (`{ <model>: { <stored>: [names] } }`); `config pull` never writes former names. The server takes the current, former or stored name in record data, filters, sorts, aggregates, write options, index registrations and hooks; HTTP record routes answer stored names unless `?names=current` (`ctx.db3` and the CLI pass it). Refusals: `field-name-collision` (a name another field has or had, or a removed field's) and `hook-name-not-compilable` (an expression using `record` whole or a computed key on a renamed model, or a type-wide name stored two ways), both `always: true`; changing or dropping an existing `storedAs` is `field-removed`, and also `field-name-collision` under the same key (it stays reserved to the old stored name). `storedAs` is refused while legacy databases of the type exist. `db3 export` writes a renamed field's records and declaration under its current name (the declaration keeps `storedAs`); `db3 import` loads them under the stored name, and an export from before or after a rename imports with this CLI (compared by stored name). Regenerate models from the renamed file: generated models expose only the current name and write the stored one (`CodingKeys` raw value in Swift), and a single-field unique constraint keeps its stored-derived name (`tasks_due_unique`). `client.db3.records(id)` answers the build's current names and sends stored names, but only on a database whose type the model was generated from (a `schemaToml` with `[type] name` counts; `defineModelSchema` doesn't); elsewhere it keeps stored names. It never sends `names=current`, so a later push doesn't change a shipped build's answers. JS records calls go to the server, which also takes former names; a device (models, Swift `client.db3.records`) takes only the current and the stored name. Upsert targets are sent as written: a constraint of that name wins over a field. A rename is live in a database once the push has committed there.
+**Renaming a field.** Change the key and add `storedAs = "<old name>"` (e.g. `[models.tasks.fields.dueAt]` with `storedAs = "due"`); records, indexes and older builds keep the stored name, nothing is rewritten. Later renames change the key again and keep `storedAs`; a field may take back a former name. Type writes answer `renamedFields: [{ model, storedAs, from, to }]`; `GET db3-types/:name` answers `formerNames` (`{ <model>: { <stored>: [names] } }`); `config pull` never writes former names. The server takes the current, former or stored name in record data, filters, sorts, aggregates, write options, index registrations and hooks; HTTP record routes answer stored names unless `?names=current` (`ctx.db3` and the CLI pass it). Refusals: `field-name-collision` (a name another field has or had, or a removed field's) and `hook-name-not-compilable` (an expression using `record` whole or a computed key on a renamed model, or a type-wide name stored two ways), both `always: true`; changing or dropping an existing `storedAs` is `field-removed`, and also `field-name-collision` under the same key (it stays reserved to the old stored name). `db3 export` writes a renamed field's records and declaration under its current name (the declaration keeps `storedAs`); `db3 import` loads them under the stored name, and an export from before or after a rename imports with this CLI (compared by stored name). Regenerate models from the renamed file: generated models expose only the current name and write the stored one (`CodingKeys` raw value in Swift), and a single-field unique constraint keeps its stored-derived name (`tasks_due_unique`). `client.db3.records(id)` answers the build's current names and sends stored names, but only on a database whose type the model was generated from (a `schemaToml` with `[type] name` counts; `defineModelSchema` doesn't); elsewhere it keeps stored names. It never sends `names=current`, so a later push doesn't change a shipped build's answers. JS records calls go to the server, which also takes former names; a device (models, Swift `client.db3.records`) takes only the current and the stored name. Upsert targets are sent as written: a constraint of that name wins over a field. A rename is live in a database once the push has committed there.
 
 **Changing a field's type.** A field's `type` never changes on a type with databases; replace the field in four pushes. Add the new field beside the old (`sizeN` of type `number` beside `size` of type `string`) and ship code that writes both; copy each record's value with a server function called once per database (`ctx.db3(db3Id, "<type>").model("tasks")`: page with `query({ limit, cursor })` and `nextCursor`, `patch(id, { data: { sizeN: Number(task.size) } })` wherever `sizeN` differs, since the old field is the source until cleared); deprecate the old field and ship code that reads the new one and still writes both; clear the old field. Reads then return only the new field. Builds from before the first push write only the old field, and each copy run catches `sizeN` up with their changes: run it again just before the clear, since a cleared field can't be read. An old field written after that last run is lost with the clear, so clear once those builds have stopped writing, or accept the loss.
 
@@ -136,7 +136,7 @@ Trigger and `autoPopulatedFields` expressions see `user.userId`, `user.writer`, 
     val db = client.db3.create(title = "Q3 plan", type = "project")
 ```
 
-**Who creates a type.** `[type] create = "admins"` keeps creating databases of the type to app admins and owners; `[app] untypedDb3Create = "admins"` in `app.toml` does the same for databases with no type. A member is then refused 403 `DB3_CREATE_ROLE_REQUIRED` (`details.type`, `null` for no type), nothing created, on `client.db3.create`, `getOrCreateWithAlias` whose alias names nothing, and `setType` naming a restricted type. Exempt: app admins and owners, server functions (`ctx.api.db3.create` creates for the calling member), and `localOnly: true` creates. `"members"` or no key is open to every member; `PUT db3-types/:name` takes `create` (`"admins"`, `"members"`/`null`; omitted keeps it) and `db3-types list`/`get` show it. A create made on the device resolves first, then `db3:create-failed` fires with the `id`, `code: "DB3_CREATE_ROLE_REQUIRED"` and the `type`; its records stay on the device, and a create that already committed still answers it. Offer the create only to users who can make it. `primitive init` sets `untypedDb3Create = "admins"` on an app it creates for the web template.
+**Who creates a type.** `[type] create = "admins"` keeps creating databases of the type to console admins and server functions; `[app] untypedDb3Create = "admins"` in `app.toml` does the same for databases with no type. A member is then refused 403 `DB3_CREATE_ROLE_REQUIRED` (`details.type`, `null` for no type), nothing created, on `client.db3.create`, `getOrCreateWithAlias` whose alias names nothing, and `setType` naming a restricted type. Exempt: console admins, server functions (`ctx.api.db3.create` creates for the calling member), and `localOnly: true` creates. `"members"` or no key is open to every member; `PUT db3-types/:name` takes `create` (`"admins"`, `"members"`/`null`; omitted keeps it) and `db3-types list`/`get` show it. A create made on the device resolves first, then `db3:create-failed` fires with the `id`, `code: "DB3_CREATE_ROLE_REQUIRED"` and the `type`; its records stay on the device, and a create that already committed still answers it. Offer the create only to users who can make it. `primitive init` sets `untypedDb3Create = "admins"` on an app it creates for the web template.
 
 ```kotlin
     // Listen before creating. Cancel the job for as long as the handler
@@ -155,17 +155,18 @@ Trigger and `autoPopulatedFields` expressions see `user.userId`, `user.writer`, 
 
 | Pushes | Refused (`change`) |
 | --- | --- |
-| New models, fields (a `default` allowed), enum values, `indexed`, `unique`, constraints, an `enum`, `enforce_enum = true`; clearing, `removedFields`, `storedAs` renames; `description`, `class_name`, `deprecated` | Every append-only refusal above; `field-uncleared`; `index-dropped` (`indexed`/`unique` removed or a constraint removed or changed, unless the field is cleared); `default-changed` (an existing field's `default` added, changed or removed); `enum-removed`; `enum-enforcement-removed`; `field-option-changed` (any other option); `local-only-hooks` (a trigger, `autoPopulatedFields` or `timestamps`, which also refuse setting the key; use a second type for hooks); `allow-local-only-removed` (`false`, `null` or the line deleted; also deleting the type, by `config push --prune` or `DELETE db3-types/:name`, `force` included, with or without databases: keep the file); `tombstone-not-stored-name` (a renamed field moved to `removedFields` under its current name: name its stored name) |
+| New models, fields (a `default` allowed), enum values, `indexed`, `unique`, constraints, an `enum`, `enforce_enum = true`; clearing, `removedFields`, `storedAs` renames; `description`, `class_name`, `deprecated` | Every append-only refusal above; `field-uncleared`; `index-dropped` (`indexed`/`unique` removed or a constraint removed or changed, unless the field is cleared); `default-changed` (an existing field's `default` added, changed or removed); `enum-removed`; `enum-enforcement-removed`; `field-option-changed` (any other option); `local-only-hooks` (a trigger, `autoPopulatedFields` or `timestamps`, which also refuse setting the key; use a second type for hooks); `allow-local-only-removed` (`false`, `null` or the line deleted; also deleting the type, by `config push --prune` or `DELETE db3-types/:name`, `force` included, with or without databases: keep the file); `tombstone-not-stored-name` (a renamed field moved to `removedFields` under its current name: name its stored name); `local-only-text-index` (a `text_index` table on any model) |
 
 **Reserved field names.** `type`, anything starting with `_`, and the names generated models use are refused with `RESERVED_FIELD_NAME` (use `kind`/`category`/`status`; `id` is allowed). The generated-model names: `CodingKeys`, `UniqueConstraint`, `UniqueField`, `applyAutoStampsForSave`, `applyStringSetChangeToYMap`, `clearLocalChanges`, `constructor`, `delete`, `deleteRecordLog`, `discardChanges`, `ensureLocalChanges`, `getChangedFields`, `getCurrentJSState`, `getCurrentValue`, `getDocumentId`, `getFromYjs`, `getOrCreateStringSet`, `getOriginalValue`, `getStringSetCurrentValues`, `getStringSetFromYjs`, `getValue`, `hasFieldChanged`, `hasLocalChange`, `hasUnsavedChanges`, `hashValue`, `isDirty`, `markAllChanged`, `markStringSetChange`, `normalizeNonStringSetValue`, `primitiveValues`, `related`, `resolveUnresolvedFormat2Document`, `save`, `saveRecordLog`, `schemaDefaultFor`, `setValue`, `syncState`, `toJSON`, `validateBeforeSave`, `validateFieldValue`.
 
 **Vector fields.** `type = "vector"` with `dims` (how many numbers, at least 1) and `element` = `f32` \| `f16` \| `i8`; only `required` besides. Bytes per vector: `f32` 4·dims, `f16` 2·dims (rounded to nearest, magnitudes ≤ 65504), `i8` dims + 4 (one signed byte each plus a per-vector scale, within 1/254 of the largest magnitude); stored as RFC 4648 standard base64 with padding, 4·ceil(bytes/3) characters. No `indexed`, `unique`, `default`, `enum`, `auto_*`, `max_*`, and no unique constraint over one. A value that doesn't fit (wrong length, non-finite number, `f16` overflow, non-canonical base64) is refused `DB3_VECTOR_INVALID`; a push changing `dims`/`element` while records hold values is refused for that database (`DB3_TYPE_REFUSED`).
 
-**Geo fields.** `type = "geo"`: one point, `{ lat, lng }` in WGS84 degrees — latitude -90..90, longitude -180..180, bounds included; `null` where the field is optional. Takes only `required`, `deprecated`, `cleared` and `storedAs` besides: no `indexed`, `unique`, `default`, `enum`, `enforce_enum`, `auto_assign`, `auto_stamp`, `max_length` or `max_count`, and no unique constraint names one. A write that isn't `null` or exactly `{ lat, lng }` in range is refused `DB3_GEO_INVALID`, naming the record and the field — a numeric string, a key other than `lat`/`lng`, `[lng, lat]`, a GeoJSON object and an increment are refused, never converted; a device refuses it before sending. Only a db3 type declares a geo field: a document schema, or declaring `geo` on an existing field, is refused. The generated model types the field `GeoPoint` (web, iOS, Kotlin — `GeoPoint?` when optional); a function's `ctx.db3` row types it `GeoPoint` from `primitive-functions`; a file that also imports Firebase, which declares its own `GeoPoint`, writes `JsBaoClient.GeoPoint` on iOS. Indexing and querying a geo field: **Geo search** below.
+**Geo fields.** `type = "geo"`: one point, `{ lat, lng }` in WGS84 degrees — latitude -90..90, longitude -180..180, bounds included; `null` where the field is optional. Takes only `required`, `deprecated`, `cleared` and `storedAs` besides: no `indexed`, `unique`, `default`, `enum`, `enforce_enum`, `auto_assign`, `auto_stamp`, `max_length` or `max_count`, and no unique constraint names one. A write that isn't `null` or exactly `{ lat, lng }` in range is refused `DB3_GEO_INVALID`, naming the record and the field — a numeric string, a key other than `lat`/`lng`, `[lng, lat]`, a GeoJSON object and an increment are refused, never converted; a device refuses it before sending. Declaring `geo` on an existing field is refused. The generated model types the field `GeoPoint` (web, iOS, Kotlin — `GeoPoint?` when optional); a function's `ctx.db3` row types it `GeoPoint` from `primitive-functions`; a file that also imports Firebase, which declares its own `GeoPoint`, writes `JsBaoClient.GeoPoint` on iOS. Indexing and querying a geo field: **Geo search** below.
 
 **JSON fields.** In a `db3-types/` file with a `[type]` table, a field may `ref` an object def (`type = "object"`), a list def (`type = "array"`, e.g. `items = { type = "string" }`) or a map def (`type = "object"` with a schema-valued `additionalProperties`, e.g. `additionalProperties = { type = "number" }`) in `schemas/` (same three ref forms as a shared enum); only `required` sits beside it, and no unique constraint names it. The record stores canonical JSON text (RFC 8785) in a plain `string` field: the object, or the array itself for a list def (no wrapper); push sends `type = "string"`. In functions the member is `Db3Json<Schemas.<Name>>` (a list def's `Schemas.<Name>` is `T[]`, a map def's `Record<string, T>`; a plain string doesn't compile): write `encodeDb3Json(value)`, read `decodeDb3Json(row.field)`, both from `primitive-functions` and taking an object or an array; neither checks the def, and the server stores any string. Filters take only `$exists` on it; no sort, index or path filter. A JSON field's def may use only `type`, `enum`, `properties`/`fields`, `required`, `additionalProperties` (boolean, or a schema every key `properties` doesn't declare must match, a `required` key among them), one-schema `items`, `oneOf`, `minimum`, `maximum`, `minLength`/`maxLength` (Unicode code points), `pattern` (JavaScript and `NSRegularExpression` syntax, no backreference such as `\1` or `\k<name>`), `minItems`, `maxItems` and the annotations `title`, `description`, `default`, `format`, `examples`, `$comment`, `deprecated`, `readOnly`, `writeOnly`; push and `functions codegen` refuse any other. `encodeDb3Json` refuses a root that is neither an object nor an array, a non-finite number or one above 2^53 in magnitude (`DB3_JSON_INVALID`); store such a number as a string. An app build older than this release reads a list field as empty (`undefined` / `nil`). A function or prompt schema that refs a map def is refused at push and by `functions codegen` (`additionalProperties must be true or false`).
+On Android, `primitive functions codegen --lang kotlin` declares in `Primitive.generated.kt` (package `dev.primitive.generated`) each such def's type, the alias `Db3JSON_<file>_<Name>` (a `-` in the file stem written `_`) and a `Db3JSONDef_<file>_<Name>` binding, which a regenerated model's companion names in `db3JsonDefs`; the app module must compile that file. The model property is the stored text, `String?`: set it from `Db3JSONDef_<file>_<Name>.storedText(value, "<model>", "<field>")`, which answers the value's canonical text validated against the def, or from any JSON text of the def's shape, and read it with the binding's `codec` (`codec.decode(Json.parseToJsonElement(text))`). A `Db3Model` `save`, `upsert` or `upsertByUnique` checks each JSON field it writes (every one on a create, the changed ones on a stored record), writes the canonical text (so text differing only in key order, spacing or number spelling is no change), and throws `Db3JsonValueError` (`path`, `reason`, `kind`: `NUMBER`, `SURROGATE`, `ROOT`, `TYPE` for text that isn't JSON, `SCHEMA`) before anything is stored or sent. Only the generated models (web, iOS, Android) validate: functions, bulk loads, raw `client.db3` writes (`records`, `batch`) and older clients don't. A JSON field the save doesn't write is left as stored, even when its text doesn't pass.
 
-**Enforced enums.** `enforce_enum = true` beside a string field's `enum` (or its shared-enum `ref`) makes the database refuse any create, patch, upsert, trigger `set` or load line that leaves a non-null value outside the set, with `DB3_VALUE_NOT_IN_ENUM` (message: `tasks id=<id>: field "status" takes one of open, doing, done; the write is "archived"`); a device refuses it before sending, in the same words. `null`, an absent field and a delete pass. The value is `true` or `false` only (anything else is refused when the type is read); not on the `id` field; an enforced `default` must be in the set; a database type with databases of it is refused `ENFORCE_ENUM_DB3_ONLY`. A push or attach that turns enforcement on, or drops a value, over a database whose live records hold an outside value is refused for that database (`DB3_TYPE_REFUSED`, reason with `rows` and up to three `[id, value]` `samples`); it keeps its revision until the records are fixed and the push retried. In an `atomic: false` batch the outside operation's `results[i]` carries the code with `status: 400`; a default batch fails whole at its `index`.
+**Enforced enums.** `enforce_enum = true` beside a string field's `enum` (or its shared-enum `ref`) makes the database refuse any create, patch, upsert, trigger `set` or load line that leaves a non-null value outside the set, with `DB3_VALUE_NOT_IN_ENUM` (message: `tasks id=<id>: field "status" takes one of open, doing, done; the write is "archived"`); a device refuses it before sending, in the same words. `null`, an absent field and a delete pass. The value is `true` or `false` only (anything else is refused when the type is read); not on the `id` field; an enforced `default` must be in the set. A push or attach that turns enforcement on, or drops a value, over a database whose live records hold an outside value is refused for that database (`DB3_TYPE_REFUSED`, reason with `rows` and up to three `[id, value]` `samples`); it keeps its revision until the records are fixed and the push retried. In an `atomic: false` batch the outside operation's `results[i]` carries the code with `status: 400`; a default batch fails whole at its `index`.
 
 Without `enforce_enum`, a refusing trigger can hold a field to a set: `{ on = "save", when = "has(record.status) && !(record.status in ['open', 'doing', 'done'])", refuse = { code = "STATUS_NOT_ALLOWED" } }`. It repeats the list, it does not run on bulk loads (`enforce_enum` holds on loads too), and a `when` that can't be evaluated refuses the write with reason `TRIGGER_EVALUATION_FAILED`.
 
@@ -194,7 +195,8 @@ indexed = true
 
 Every codegen reads the **same type files**, so clients and functions agree on model names and fields (a typed database refuses models it doesn't declare). Point client codegen at the `db3-types/` directory: it reads every `*.toml` in it and generates each model once — one set of models and one registration list for every kind of database the app opens. A model two files declare differently is refused, naming both files and the fields. Generated headers name the input files.
 
-- Known types: `--known-types-only` (both generators; the web template's `scripts/codegen.mjs` sets it through its `knownTypesOnly` constant) declares every input type in the barrel, archived ones marked; on iOS `GeneratedModels.register(on:)` registers them. With it, `client.db3.create` of an undeclared or build-archived type is refused on the device `INVALID_ARGUMENT` (`details.reason: "unknown-type"`, `type`, `knownTypes`, `archived`), before anything is created; `getOrCreateWithAlias` refuses an undeclared type and sends an archived one. Subscribing to (and `client.db3.records(id)` on) a database of an undeclared type is refused `DB3_TYPE_UNKNOWN_TO_CLIENT` (`details.db3Id`, `type`): nothing applied, not retried, the state carries the error; `stored()` and `listMine()` mark it `knownType: false` and `evict` removes it. `allowUnknownType: true` on create, alias, subscribe/refresh and `records(id, …)` lets that database through on the client for its lifetime; listings still mark it. A type attached while a device has the database open is refused at that device's next open (reconnect, subscribe, restart). Functions, CLI and console are not guarded.
+- Android: the template applies the `dev.primitive.jsbao` Gradle plugin and points it at the environment's `db3-types/` (`jsbao { packageName.set("<app package>.models"); inputs.from(…) }`), so every build generates one class per model and one `GeneratedModels` barrel into `build/generated/jsbao/models/kotlin`. Outside the template, apply the plugin beside the Android (or Kotlin/JVM) plugin and name the directory: `jsbao { inputs.from("../primitive/dev/db3-types") }` reads the `*.toml` files directly inside it. `jsbao { }` also takes `packageName` (required on Kotlin/JVM), `knownTypesOnly`, `nameSuffix` (default `Record`; a model's `class_name` overrides it), `strict` and `visibility`. Codegen reads `schemas/` beside `db3-types/` to expand a shared-enum `ref`. Without Gradle: `java -cp <jsbao-codegen classpath> dev.primitive.jsbao.codegen.Main --input <type file> --output <dir> --package <package>` (`--check` writes nothing and lists what is out of date).
+- Known types: `--known-types-only` (both generators; the web template's `scripts/codegen.mjs` sets it through its `knownTypesOnly` constant) declares every input type in the barrel, archived ones marked; on iOS `GeneratedModels.register(on:)` registers them. With it, `client.db3.create` of an undeclared or build-archived type is refused on the device `INVALID_ARGUMENT` (`details.reason: "unknown-type"`, `type`, `knownTypes`, `archived`), before anything is created; `getOrCreateWithAlias` refuses an undeclared type and sends an archived one. Subscribing to (and `client.db3.records(id)` on) a database of an undeclared type is refused `DB3_TYPE_UNKNOWN_TO_CLIENT` (`details.db3Id`, `type`): nothing applied, not retried, the state carries the error; `stored()` and `listMine()` mark it `knownType: false` and `evict` removes it. `allowUnknownType: true` on create, alias, subscribe/refresh and `records(id, …)` lets that database through on the client for its lifetime; listings still mark it. An agent session's database (a platform type) opens in every build, so `agents.sessions.open` needs no `allowUnknownType`. A type attached while a device has the database open is refused at that device's next open (reconnect, subscribe, restart). Functions, CLI and console are not guarded.
 
 ```kotlin
     val subscription = client.db3.subscribe(db3Id)
@@ -216,7 +218,7 @@ A database that grew without a type: `primitive db3 schema <db3-id> --toml --out
 
 ## Records
 
-On a device, the generated models read and write the **local copy** of a synced database. Name the database with `{ db3: id }` on `query`/`count`/`aggregate`/`save`/`increment` (Swift: `QueryOptions(db3: [id])`, `AggregateOptions(db3: [id])`, `save(in: id)`, `Model.increment(id:fields:in: id)`), or set a default with `BaseModel.setDefaultDb3(id)` (Swift: `client.setDefaultDb3(id)`). Unless you name a database, a read applies to every database on the device.
+On a device, the generated models read and write the **local copy** of a synced database. Name the database with `{ db3: id }` on `query`/`count`/`aggregate`/`save`/`increment` (Swift: `QueryOptions(db3: [id])`, `AggregateOptions(db3: [id])`, `save(in: id)`, `Model.increment(id:fields:in: id)`), or set a default with `setDefaultDb3(id)` on one of the app's model classes, such as `Note.setDefaultDb3(id)` (Swift: `client.setDefaultDb3(id)`). Unless you name a database, a read applies to every database on the device.
 
 In a server function, `ctx.db3(db3Id, "<type>").model("<key>")` reads and writes on the server with the app's authority — any database, synced or not, no grant needed. A model handle has `get`, `query`, `count`, `aggregate`, `save`, `patch`, `delete`, `increment`, `batch`, `batchRead`, `deleteWhere` and `patchWhere`. Over HTTP from a client — admin tooling, or a database with sync off — `client.db3.records(id)` offers the same verbs with the same options and refusals.
 
@@ -304,6 +306,8 @@ In a function the keys are checked against the model and the rows typed to them;
     // Returns: [{"group": {"tags": "urgent"}, "count": 5}, {"group": {"tags": "review"}, "count": 2}]
 ```
 
+A `Db3Model` over several databases (`client.db3.model` given a list of database ids) aggregates them as one: it answers the rows one database holding all their records would, with `sort` and `limit` applied to the merged rows. A record id held by two databases counts twice.
+
 Also group by membership (`{ field: "tags", contains: "urgent" }` → group key `has_tags_urgent`) or by a date period (`{ field: "dueDate", period: "month" | "quarter" | "year" }` → group key `dueDate_month`). A function aggregates with `ctx.db3(id, type).model(key).aggregate({ options: { groupBy, operations, filter, sort, limit } })`, which resolves to the bare row array.
 
 ### Checked queries
@@ -312,19 +316,20 @@ A generated model can check a filter, sort and aggregate against its fields at c
 
 ```kotlin
     val tasks = client.db3.model(Task, db3Id)
-    val f = Task.fields
-    val open = ModelFilter.and(f.completed.eq(false), f.dueDate.lt("2026-07-01"))
+    val f = Task.Fields
+    val open = ModelFilter.and(listOf(f.completed.eq(false), f.dueDate.lt("2026-07-01")))
 
-    val due = tasks.query(open, QueryOptions(sort = listOf(SortSpec.asc(f.dueDate), SortSpec.desc(f.priority))))
+    val due = tasks.query(open, QueryOptions(sort = listOf(f.dueDate.asc(), f.priority.desc())))
     val remaining = tasks.count(open)
 
     val category = f.category.group()
     val hours = f.estimatedHours.sum()
-    val rows = tasks.aggregate(groupBy = listOf(category), operations = listOf(hours), filter = open)
-    val totals = rows.map { row -> (row[category.key] ?: "none") to (row[hours.resultKey] ?: 0.0) }
+    val rows = tasks.aggregate(groupBy = listOf(category), operations = listOf(hours), where = open)
+    val totals = rows.map { row -> (category.of(row) ?: "none") to (hours.of(row) ?: 0.0) } // (String, Double)
 ```
 
 
+Every generated model has `Fields`, one token per field (`id` included); `Db3Model` takes a `ModelFilter<M>` in `query`, `queryPaged`, `queryOne` (each with `options` and `include`) and `count` beside the `DocumentFilter` forms, which are unchanged (`query()` and `query(null)` still read every record). Operators are token members: `eq`/`ne`/`isIn`/`notIn`/`exists`/`isNull` on `string`, `id`, `date`, `number` and `boolean`; `gt`/`gte`/`lt`/`lte` on `string`, `id`, `date` (an ISO `String`) and `number` (any `Number`; a whole value is sent without a fraction, NaN and infinities throw `INVALID_ARGUMENT`); `startsWith`/`endsWith`/`containsText` on `string` and `stringset`; `contains`/`notContains`/`all`/`size` on `stringset` (`size(2)` or `size(ModelSetSize.gte(1), ModelSetSize.lt(3))`); a JSON or `vector` field only `exists`; a `geo` field `exists`, `geoWithinBox` and `geoWithinCircle`; a shared-enum field takes its enum or a `String`. A wrong operator or operand, or another model's filter inside `ModelFilter.and(listOf(...))`/`.or(listOf(...))`, fails to compile. `ModelFilter.unchecked<M>(filter)` for what tokens can't say; `ModelFilter.geoNear(field, point, k, maxDistanceMeters, filter)` for nearest. Sorts are `SortKey`s: `QueryOptions(sort = listOf(f.dueDate.asc(), f.priority.desc()))`. `aggregate(groupBy, operations, where, sort, limit)` takes levels `f.x.group()` (a `stringset` facet answers the member), `f.tags.has("m")` (`Boolean`), `f.date.period(DatePeriod.MONTH)` (`String`) and operations `AggregateResultKey.count<M>()` (`Long`), `f.n.sum()`/`avg()` (`Double`), `min()`/`max()` (the field's type), each with `outputField`; it answers JSON rows, and `key.of(row)` reads a value as its type (`null` for a key not requested).
 
 ### Includes
 
@@ -393,6 +398,8 @@ A generated model types the upsert names: `upsertOn` takes a field one unique co
 Vectors: a device writes numbers and reads them decoded; `null` clears. A stored value that doesn't fit the field reads as stored, with one warning. Server functions, the CLI and `client.db3.records(id)` carry the base64 text; a function converts it with `encodeVector(numbers, { dims, element })` and `decodeVector(text, { dims, element })` from `primitive-functions`. `$near` in a server query (record routes, functions, `client.db3.records`) is refused `QUERY_INDEX_NOT_ON_SERVER`.
 
 
+
+A model's vector field is a `FloatArray`. `client.db3.records(id)` writes one as `Db3RecordValue.Vector(floatArrayOf(…))` and answers it as a JSON array of numbers. `VectorCodec.encode(values, dims, element)`, `VectorCodec.decode(text, dims, element)` and `VectorCodec.bytes(text)` convert the stored text.
 
 
 
@@ -494,7 +501,7 @@ Batch writes: `create`, `patch`, `delete`, `upsert` (`constraint`: a `unique` fi
 
 Server function: `await ctx.db3(id, "workspace").batchRead([{ model: "tasks", action: "count" }, ...])`, or `.model("tasks").batchRead([{ action: "count" }])`. Each result is typed by the read at its position: after `if (r.ok)`, a `query` read's `items` are that model's rows (as `model(m).query()` types them), a `count` read has `count`, an `aggregate` read `result`; a mixed `batch`'s `reads` likewise, in op order, writes skipped. No cast is needed, and a field the model doesn't declare, or a cast to an unrelated row type, fails the push typecheck. CLI: `primitive db3 records batch-read <db3-id> --data-file reads.json` (one line per result; `--partial`, `--json`).
 
-- Up to 100 reads; no read may use another's result. A `query` read takes `projection` as `query` does.
+- Up to 1,000 reads (`BATCH_TOO_LARGE`); no read may use another's result. A `query` read takes `projection` as `query` does.
 - The whole answer is at most 8 MiB: a page that would pass it ends early with `hasMore`; a read that still can't fit (a first record, a page with `include`, aggregate rows) is refused `DB3_PAGE_TOO_LARGE` with `details.index`.
 - By default the first refused read refuses the request (its code, `details.index`, `details.model`); with `atomic: false` it is answered `{ ok: false, code, status, error }` in its place.
 - A batch of reads needs read access; a batch with writes needs write access even if it carries only reads (`records/batch` is refused 403 to a reader).
@@ -623,7 +630,7 @@ To move a database: `primitive db3 export <db3-id> --output <dir>`, then `primit
 
 ### From the CLI
 
-For inspecting or fixing data by hand (admin login), not app code: `primitive db3 records query|count|aggregate|save|patch|delete|increment <db3-id> <model> …` (`query` takes `--filter`, `--sort`, `--limit`, `--cursor`, `--include` and `--projection`, each JSON but the limit and cursor), `primitive db3 records batch <db3-id> --data-file <file>` (at most 1,000 operations per call, atomic: `create` with an optional `id`, `patch`, `increment`, `delete`, `upsert`, each with an optional `condition`, and reads; a larger file is refused before sending — use `primitive db3 ingest`), `primitive db3 records batch-read <db3-id> --data-file <file>`, `primitive db3 schema <db3-id>`, `primitive db3 inspect <db3-id>`.
+For inspecting or fixing data by hand (admin login), not app code: `primitive db3 records query|count|aggregate|save|patch|delete|increment <db3-id> <model> …` (`query` takes `--filter`, `--sort`, `--limit`, `--cursor`, `--include` and `--projection`, each JSON but the limit and cursor), `primitive db3 records batch <db3-id> --data-file <file>` (at most 1,000 operations per call, atomic: `create` with an optional `id`, `patch`, `increment`, `delete`, `upsert`, each with an optional `condition`, and reads; a larger file is refused before sending — use `primitive db3 ingest`), `primitive db3 records batch-read <db3-id> --data-file <file>`, `primitive db3 schema <db3-id>`, `primitive db3 inspect <db3-id>`. A write runs with the app's authority unless `--user <userId|email>` names a member, whose grants then decide it (`primitive db3 records save <db3-id> <model> --data '<json>' --user ada@example.com`); every write verb (`save`, `patch`, `delete`, `increment`, `batch`, `parallel`, `delete-where`, `patch-where`, `clear`) takes it and prints `Attributed to: user <id>` or `Attributed to: app (sys:<app-id>)`.
 
 ### Indexes
 
@@ -649,25 +656,26 @@ For inspecting or fixing data by hand (admin login), not app code: `primitive db
     client.db3.indexes.drop(db3Id, name = index.name)
 ```
 
-Every index costs on every write (server and each synced device), so declare `indexed` only on fields you filter on; adding one later is safe — existing records are indexed when the type is pushed or the index registered. Fields declared `indexed`/`unique` are indexed in every database of the type; register more per database (`primitive db3 indexes register <db3-id> --model <m> --field <f>`). Names: `idx_records_<model>_<field>`; composite (needs `unique` + `name`) `idx_named_<model>_<name>`; declared constraint `idx_uc_<model>_<constraint>`. Errors: `DB3_INDEX_NOT_UNIQUE` (existing duplicates, up to ten in `details.duplicates`), `DB3_INDEX_IN_USE` (dropping a declared index), `DB3_INDEX_SET_FIELD` (a string set field: register it with `members: true`). Registering/dropping needs the owner or an app admin. Every device with the database open takes a registration or drop within moments, without reopening it; one that doesn't have it open takes it at its next subscribe.
+Every index costs on every write (server and each synced device), so declare `indexed` only on fields you filter on; adding one later is safe — existing records are indexed when the type is pushed or the index registered. Fields declared `indexed`/`unique` are indexed in every database of the type; register more per database (`primitive db3 indexes register <db3-id> --model <m> --field <f>`). Names: `idx_records_<model>_<field>`; composite (needs `unique` + `name`) `idx_named_<model>_<name>`; declared constraint `idx_uc_<model>_<constraint>`. Errors: `DB3_INDEX_NOT_UNIQUE` (existing duplicates, up to ten in `details.duplicates`), `DB3_INDEX_IN_USE` (dropping a declared index), `DB3_INDEX_SET_FIELD` (a string set field: register it with `members: true`). Registering/dropping needs the owner or a console admin. Every device with the database open takes a registration or drop within moments, without reopening it; one that doesn't have it open takes it at its next subscribe.
 
 **Placement.** `on` places a registered index: `"both"` (default; declared indexes are always `both`), `"server"` (the database's own queries — record routes, server functions; devices skip it), `"device"` (devices' local queries only). Only the holding side pays the write cost; the other side scans. Each listed index carries `kind` (`scalar` | `members` | `text` | `vector` | `geo`) and `on`. A member index defaults to `on: "server"` and may be placed `"device"` or `"both"`; a text index defaults to `"both"`; a local-only database keeps every index on the device. CLI: `--on <server|device|both>`, `--kind <kind>`. Errors: `DB3_INDEX_EXISTS` with `details.on` (same fields placed elsewhere: drop, then register), `DB3_INDEX_INVALID` (`unique` with `on: "device"`), `DB3_INDEX_PLACEMENT_UNSUPPORTED` with `details.kind`/`details.on` (a kind and placement no side builds), `DB3_LOCAL_ONLY` (`server`/`both` on a local-only database).
 
 **Member indexes.** Unindexed, `$contains` on a string set reads every record's set: fine for thousands, seconds for millions. `{ model, field, members: true }` (CLI `--set-elements`) registers `idx_members_<model>_<field>`, listed with `members: true`: the database answers `$contains`, any-of, membership groups and unfiltered facets on the field from it, a selective `$contains` in milliseconds, answers unchanged. Cost: one stored row per member (about an eighth more storage for two or three short members per record) and a little time on each write that changes the set. Errors: `DB3_INDEX_NOT_SET_FIELD` (a single-value field, `details.field`), `DB3_INDEX_EXISTS` (the field has the other kind of index, `details.index`), `DB3_INDEX_INVALID` (`members` with `fields`, `unique` or `name`). Placed `"device"` or `"both"`, each device's copy builds it too and answers those reads from it; a `"server"` one is the database's alone, and a device's `$contains` reads the records it holds. A local-only database builds it on the device and keeps it on every write.
 
-**Cost.** What the server answers for a database reports what the call cost its storage, in rows: `query`, `count` and `aggregate` answer `cost.rowsRead` (`cost.rowsWritten` 0); a batch answers `cost.rowsRead`, `cost.rowsWritten` and `cost.byTarget` with `records` (records and the field/unique indexes written with them), `members` (member and text indexes), `log` (write ordering, `requestId` marks), `bookkeeping` (other tables, query statistics); registering or dropping an index answers its `cost` too (a build writes a row per record covered, per member for a member index). Compare `cost.rowsRead` before and after registering an index to see what it saves, and a batch's `byTarget.records.rowsWritten` to see what it costs. A batch retried with its `requestId` answers the first answer byte for byte except `cost`, the retry's own (`rowsWritten` 0). A figure is `null` where storage keeps no counter. Measure rows, not server-side time: the server's clock doesn't move during database work. Each server read's rows are also recorded per query shape and caller: `primitive analytics db3-queries` (or `GET /app/{appId}/api/analytics/db3/queries`) ranks an app's most expensive reads; see the [Analytics guide](AGENT_GUIDE_TO_PRIMITIVE_ANALYTICS.md#finding-expensive-database-queries).
+**Cost.** What the server answers for a database reports what the call cost its storage, in rows: `query`, `count` and `aggregate` answer `cost.rowsRead` (`cost.rowsWritten` 0); a batch answers `cost.rowsRead`, `cost.rowsWritten` and `cost.byTarget` with `records` (records and the field/unique indexes written with them), `members` (member, text and geo indexes), `log` (write ordering, `requestId` marks), `bookkeeping` (other tables, query statistics); registering or dropping an index answers its `cost` too (a build writes a row per record covered, per member for a member index). Compare `cost.rowsRead` before and after registering an index to see what it saves, and a batch's `byTarget.records.rowsWritten` to see what it costs. A batch retried with its `requestId` answers the first answer byte for byte except `cost`, the retry's own (`rowsWritten` 0). A figure is `null` where storage keeps no counter. Measure rows, not server-side time: the server's clock doesn't move during database work. Each server read's rows are also recorded per query shape and caller: `primitive analytics db3-queries` (or `GET /app/{appId}/api/analytics/db3/queries`) ranks an app's most expensive reads; see the [Analytics guide](AGENT_GUIDE_TO_PRIMITIVE_ANALYTICS.md#finding-expensive-database-queries).
 
-**Explaining a read.** To check which index a server read uses, explain it: `primitive db3 records query|count|aggregate <db3-id> <model> … --explain`, or from a server function `ctx.api.db3.records.explain({ db3Id, model, body: { op, filter, options, aggregate, index } })` (`op`: `query` | `count` | `aggregate`). The read runs for real and answers `indexes` (index names used), `scanned` (models whose records it walked), `statements` (each with `model`, `plan` lines, `indexes`, `scan`), `answered` and `cost.rowsRead`, not the records. `--index <name>` (body `index`) forces a field or member index of the model; `--index none` reads as if there were none (string-set reads check each record's array). Compare the two by `cost.rowsRead`: `scan` is the access path, not a row count. Needs the owner or an app admin (or a function of the app).
+**Explaining a read.** To check which index a server read uses, explain it: `primitive db3 records query|count|aggregate <db3-id> <model> … --explain`, or from a server function `ctx.api.db3.records.explain({ db3Id, model, body: { op, filter, options, aggregate, index } })` (`op`: `query` | `count` | `aggregate`). The read runs for real and answers `indexes` (index names used), `scanned` (models whose records it walked), `statements` (each with `model`, `plan` lines, `indexes`, `scan`), `answered` and `cost.rowsRead`, not the records. `--index <name>` (body `index`) forces a field or member index of the model; `--index none` reads as if there were none (string-set reads check each record's array). Compare the two by `cost.rowsRead`: `scan` is the access path, not a row count. Needs the owner or a console admin (or a function of the app).
 
 Watch out when explaining:
 
 - A force that cannot serve the read is `DB3_INDEX_CANNOT_SERVE` with `details.reason`: `fields` (a field index on no field the read filters, sorts or groups on), `shape` (a member index the read has no `$contains`, any-of, membership level or unfiltered facet for, or a field index no statement of the read can take, as a facet counted from its member index alone), `plan`, `kind` (text or vector), `placement` (device-only), or `search` (a `$search` under `none`; force a field index instead). An unknown name is `DB3_INDEX_NOT_FOUND`.
 - `none` can read, and bill, every record of a large model; an id filter or a page limit can stop it sooner, so `cost.rowsRead` is the measured cost. Explained reads stay out of the query-cost ranking.
 
+**Explaining a read on the device.** `client.db3.records(db3Id).explain(model, Db3ExplainRequest(Db3ExplainRequest.Operation.QUERY, filter = …, index = …))` (`QUERY` | `COUNT` | `AGGREGATE`; also `options`, `include`, `aggregate`, `setFields`) runs the read on this device's copy, writing and sending nothing, and answers a `Db3Explain` in the server's shape: `indexes` (device indexes used, by list name), `scanned`, `statements` (`model`, `sql`, `runs`, `plan`, `planError`, `indexes`, `scan`), `answered`, `stats` (SQLite holds statistics for the copy), `sqlite` (its version). `cost.rowsRead` and `cost.rowsWritten` are `null` on a device. `index` forces a field or member index built here, or `"none"`. Refusals: `DB3_INDEX_NOT_FOUND` (no such index of the model in the list); `DB3_INDEX_CANNOT_SERVE` with the server's `details.reason`s plus `near` and `geo` (a `$near` or geo filter under any force), `placement` (placed on the server only) and `unbuilt` (not built or declined here, with `details.status` and `details.why`); `DB3_NOT_RESIDENT` with no copy here. A local-only database is explained as its copy is stored: after a type change, the next query or write applies the new declarations.
+
 Watch out when registering a member index on a large database: it is built from the existing records in that one request, which holds for about 1,000,000 records. Past that the registration can be refused and leaves no index; register the field first, then load, and each write keeps the index.
 
 On the device that calls them, `client.db3.indexes.register` and `drop` change the copy of a database this client has subscribed before they return, so the next query uses the index. At a subscribe, `ready` returns once the copy holds the database's index list; a query made after `available` and before `ready` may still scan.
-
 
 **On each device.** Each device builds the `"device"`/`"both"` indexes in its own copy, and can leave some out; nothing is sent, and the server and other devices keep them.
 
@@ -695,10 +703,10 @@ On the device that calls them, `client.db3.indexes.register` and `drop` change t
 ```
 
 - `client.db3.indexes.local(db3Id)` lists each device-placed index with `status` (`built` | `building` | `unbuilt` | `declined`) and `reason`; the subscription state's `indexes` carries the same list and its state event fires on a change.
-- `client.db3.indexes.skipped(db3Id)` lists the entries this copy built nothing for, each with `reason`: placed `"server"` only, an index on `id` (the primary key serves it), a name that isn't an identifier, a member or vector index over more than one field, unreadable text options. `local` lists none of them.
+- `client.db3.indexes.skipped(db3Id)` lists the entries this copy built nothing for, each with `reason`: placed `"server"` only, an index on `id` (the primary key serves it), a name that isn't an identifier, a member, vector or geo index over more than one field, unreadable text options. `local` lists none of them.
 - A failed build (e.g. full storage) leaves the index `unbuilt`: the copy keeps syncing, its queries scan, and each sync retries.
-- `decline` drops the index from this copy and keeps it declined across restarts, evicts, and a drop and re-registration, until `accept` (which rebuilds it) or `client.db3.delete`. A device `$search` needing a declined text index (or `$near` a declined vector index) is refused `DB3_INDEX_DECLINED_ON_DEVICE` (`details.model`, `details.index`); other queries scan. Unknown names: `DB3_INDEX_NOT_FOUND`; local-only databases: `DB3_LOCAL_ONLY`.
-- Client option `deviceIndexes`: `"all"` (default), `"none"`, or kinds such as `["scalar", "members"]` (Swift: `.all`, `.none`, `.kinds([...])`); left-out indexes list `declined`, and indexes already built stay built.
+- `decline` drops the index from this copy and keeps it declined across restarts, evicts, and a drop and re-registration, until `accept` (which rebuilds it) or `client.db3.delete`. A device `$search` needing a declined text index (or `$near` a declined vector index, or a geo filter a declined geo index) is refused `DB3_INDEX_DECLINED_ON_DEVICE` (`details.model`, `details.index`); other queries scan. Unknown names: `DB3_INDEX_NOT_FOUND`; local-only databases: `DB3_LOCAL_ONLY`.
+- Client option `deviceIndexes`: `"all"` (default), `"none"`, or kinds such as `["scalar", "members", "geo"]` (Swift: `.all`, `.none`, `.kinds([...])`); left-out indexes list `declined`, and indexes already built stay built.
 
 ### Text search
 
@@ -743,11 +751,34 @@ A text index (`kind: "text"`, one per model, `idx_text_<model>`) answers `$searc
 
 `$search` goes at the top level of a filter (AND with the rest); without `sort`, order is `_score` then id; `sort` may name `_score`. `count` and an aggregate's `filter` take it too. Input is matched as plain words: pass search-box text as it is. CLI: `--kind text --tokenizer porter --prefix 2,3 --weight title=2`; `db3 records query <id> <model> --filter '{"$search":"…"}'` searches on the server.
 
+**Declared in the type.** A db3 type can declare a model's text index, and every database of the type holds it (existing ones through the type push, new ones from their create or attach) with no per-database call:
+
+```toml
+[models.transaction.fields.rawText]
+type = "string"
+
+[models.transaction.fields.name]
+type = "string"
+
+[models.transaction.text_index]
+fields = ["rawText", "name"]   # string fields, by their keys in the file
+on = "server"                  # server | device | both (default)
+tokenizer = "unicode61"        # or porter
+prefix = [3, 4]
+weights = { rawText = 2 }      # 1 for each field left out
+```
+
+A changed table replaces the index on every database; removing it drops the index unless a registration also keeps it. A registration with the same fields and `on` joins the declared index (`origins` lists `declaration` and `named`); one with another definition is replaced. `GET db3/:id/schema` gives the model `textIndex: { name, fields, on, tokenizer, prefix, weights, origins }`; `primitive db3 schema --toml` writes it as comment lines in type-file syntax. `db3 export` keeps a declared index in the manifest's declaration, and `import --untyped` registers it.
+
 Watch out when searching:
 
 - A side holding no text index for the model refuses `$search`: `QUERY_INDEX_NOT_ON_SERVER` (record routes, server functions) or `QUERY_INDEX_NOT_ON_DEVICE` (a device), with `details.model` and, when the index lives on the other side only, `details.index`.
 - The server builds its copy within the registration, for up to 2,700,000 records of the model; above that the registration is `DB3_INDEX_TOO_LARGE` (`details.model`, `details.rows`, `details.limit`). Register before loading the records, or place it `on: "device"`.
 - A second text index on a model is `DB3_INDEX_EXISTS`; a text index takes no `unique` or `name`.
+- A bad `text_index` is refused before anything is stored, naming `[models.<M>.text_index]`: `config push` exits non-zero and `PUT db3-types/:name` answers 400 `TOML_PARSE_ERROR`. Its fields must be declared `string` fields, not `id` and not cleared.
+- A type push that must build a declared server copy over more than 2,700,000 records refuses that database (`push-status` lists it `refused` with `rows`; it keeps its previous revision). Declare it `on = "device"`, or before loading the records.
+- A declared text index can't be dropped (`DB3_INDEX_IN_USE`): remove the table from the type. To clear a field it covers alongside another field, remove or change the table in the same push; if a registration also keeps it, push without the table, drop the index on that database, then push the clear.
+- `text_index` is refused on a type with `allowLocalOnly = true` (`DB3_TYPE_NOT_APPEND_ONLY`, change `local-only-text-index`).
 
 ### Vector search
 
@@ -863,6 +894,8 @@ primitive db3 indexes register <db3-id> --model places --field pickup --kind geo
     }
 ```
 
+A generated model's geo field takes `geoWithinBox(minLat, maxLat, minLng, maxLng)` and `geoWithinCircle(center, radiusMeters)`; `ModelFilter.geoNear(field, point, k, maxDistanceMeters, filter)` builds the `$geoNear` filter.
+
 ```bash
 primitive db3 records query <db3-id> places --filter '{"$geoNear":{"field":"location","point":{"lat":37.7955,"lng":-122.3937},"k":5}}'
 ```
@@ -873,9 +906,8 @@ primitive db3 records query <db3-id> places --filter '{"$geoNear":{"field":"loca
 Watch out when querying by location:
 
 - **Where it runs.** Each side reads its own geo index: a field with none on the server is `QUERY_INDEX_NOT_ON_SERVER`, none on the device `QUERY_INDEX_NOT_ON_DEVICE` (both name `details.operator`/`details.model`/`details.field`, and `details.index` when the index lives on the other side only). A device that declined the index is `DB3_INDEX_DECLINED_ON_DEVICE`; one that couldn't build it is `DB3_INDEX_PLACEMENT_UNSUPPORTED`. The device judges every geo filter of a read, an include's too, before reading a record. Arguments that aren't a box, a circle or a point are `DB3_GEO_INVALID`.
-- **One database per read.** A device geo filter reads one database's geo index, so a model query over several databases with `$geoWithin`/`$geoNear` is refused; query each database on its own.
+- **Several databases.** A model over several databases reads each one's geo index, and every one needs it; a `$geoNear` keeps the `k` nearest across them (by distance, then id, then database id) in `query`, `count` and `aggregate`.
 - **Candidate budget.** One geo filter reads at most 200,000 entries of the index, server and device alike. A box, circle, or a `$geoNear` search, reaching more is `QUERY_GEO_BUDGET_EXCEEDED` (`details.budget`), answering nothing. Narrow the shape, or give `$geoNear` a `maxDistanceMeters`.
-- **No typed filter builder.** Build the JSON shapes above by hand as a `DocumentFilter` (a `kotlinx.serialization.json.JsonObject`), passed to `Db3Records.query`/`count` (model-free, device-answered) or `Db3Model.query`/`queryPaged`/`count` (through `client.db3.model`, also device-answered); `client.db3.indexes.register` takes `Db3IndexRegistration(kind = "geo", …)`. There is no `client.db3.indexes.local` yet, so an app can't list a device geo index's `status` or `skipped`, or `decline`/`accept` one.
 
 ### Limits
 
@@ -893,6 +925,7 @@ Watch out when querying by location:
 | One write / batch | 1 MiB JSON for a batch's writes together, or each run between reads (`DOCUMENT_ENTRY_TOO_LARGE`, `details.bytes`) |
 | Batch answer | 8 MiB |
 | Field names per model | 1,000 |
+| Records a server text index is built over | 2,700,000 per model (`DB3_INDEX_TOO_LARGE` above) |
 | Records a server geo index is built over | 3,000,000 per model (`DB3_INDEX_TOO_LARGE` above) |
 | Index entries one geo filter reads | 200,000 (`QUERY_GEO_BUDGET_EXCEEDED` above) |
 | Records a `$geoNear` answers (`k`) | 10 by default, 10,000 at most |
@@ -956,7 +989,8 @@ A refusal is remembered on the device: the copy refuses writes (`WRITE_ACCESS_DE
 
 A resident copy answers reads and takes writes while unsubscribed or offline; writes queue and send at the next subscribe, in order. `db3.create` for the user's own synced database (no `custodian`) resolves at once, online or offline, with `pendingCreate` true in the state, and the client saves it under the same id in the background (`db3:created`, or `db3:create-failed` with its `id`, keeping its records). A refusal only the server decides (`DB3_TYPE_NOT_FOUND`, `DB3_TYPE_REFUSED`) arrives as that event, never as a rejection of `create`. A create overlapped by a change of signed-in user (another user's sign-in, a sign-out) rejects `INVALID_ARGUMENT` with the reason `identity-changed` and keeps nothing; create again under the new user. Await `client.db3.commitCreate` with the id to get the server's answer (`created`, or `refused` with the reason; a refused create is tried again), and `client.db3.cancelPendingCreate` drops a create the server doesn't have yet, sending nothing; `client.db3` calls that ask the server about the database (`delete` included) wait for the commit on their own, rejecting `PENDING_CREATE` offline or after 30 s; drop an unwanted pending create with `cancelPendingCreate`, not `delete`.
 
-**Offline write deadline.** A device may write offline for 7 days by default (`largeDocumentWindowDays` in `app.toml` `[app]`, 1–14). Each sync gives the copy a deadline from the server; while the database isn't `live` the state (and its `stored()` entry) reports `offlineWrites: { deadline, expired }`, kept on the device, and `db3:write-deadline` (`{ id, deadline, phase }`) fires once with `approaching` 24 hours before it and once with `expired` when it passes. Past the deadline a new write to a copy that isn't `live` throws `DOCUMENT_OFFLINE_WINDOW_EXPIRED` (`details.scope: "local"`, `details.deadline`) before anything changes on the device; reads keep working, writes made earlier stay queued, and writes work again once `live`.The server still decides at reconnect. The deadline promises only that a write reaching the server before it is not refused for the window, so writes still queued when it passes can be refused once the device reconnects, and so can any write after a window shortened in `app.toml` while the device was offline or a changed device clock.
+
+**Offline write deadline.** A device may write offline for 7 days by default (`largeDocumentWindowDays` in `app.toml` `[app]`, 1–14). Each sync gives the copy a deadline from the server; while the database isn't `live` the state (and its `stored()` entry) reports `offlineWrites: { deadline, expired }`, kept on the device, and `db3:write-deadline` (`{ id, deadline, phase }`) fires once with `approaching` 24 hours before it and once with `expired` when it passes. Past the deadline a new write to a copy that isn't `live` throws `DOCUMENT_OFFLINE_WINDOW_EXPIRED` (`details.scope: "local"`, `details.deadline`) before anything changes on the device; reads keep working, writes made earlier stay queued, and writes work again once `live`.The server still decides at reconnect, not the deadline: a write reaching it before the deadline is not refused for the window, so writes still queued when the deadline passes can be refused once the device reconnects, and so can any write after a window shortened in `app.toml` while the device was offline or a changed device clock.
 
 ```kotlin
     client.events.filterIsInstance<dev.primitive.jsbao.JsBaoEvent.Db3WriteDeadline>().collect { event ->
@@ -998,11 +1032,6 @@ A resident copy answers reads and takes writes while unsubscribed or offline; wr
 
     // Checked on the device against the type's fields, enums and unique keys.
     client.db3.model(Task, db.id).save(Task(title = "Write the intro"))
-
-    val state = client.db3.state(db.id)
-    if (state.error?.code == "DB3_TYPE_REFUSED") {
-        ui.warn(state.error?.message ?: "")
-    }
 ```
 
 On open, the device compares this build's declarations with the ones the copy holds:
@@ -1017,6 +1046,7 @@ On open, the device compares this build's declarations with the ones the copy ho
 
 Copy whose declarations can't be read: writes are refused `DB3_TYPE_REFUSED` (`details.unreadable`) until a build that declares the type opens it, checks the records and installs its declarations.
 
+Only `client.db3.delete(id)` (nothing sent) and `logout(LogoutOptions(wipeLocal = true))` remove it. The retention policy keeps it, and it counts toward no `maxDocs` cap. Another user signing in on the device does not see it; its own user sees it again. Any `client.request` whose path or JSON body names it is refused `DB3_LOCAL_ONLY` before it is sent.
 
 A `DB3_DISPOSED` rejection carries a `reason` in its details saying why the subscription ended: `disposed` (`dispose()`), `destroyed` (the client was destroyed; `subscribe` on a destroyed client throws the same), `identity-changed` (a sign-out, or another user signed in: subscribe again under the new user) or `evicted` (the local copy was removed).
 
@@ -1063,6 +1093,7 @@ A device write (save, patch, delete, increment) applies to the local copy and re
         ui.showConflict(event.model, event.recordId, message)
     }
 ```
+`tasks.syncState(record)` answers one record's state: `RecordSyncState.PENDING` while a write of this client touching it waits for the database, `REFUSED` for the instance a handed-back save passed or returned (until that instance is saved again), else `CONFIRMED`; `null` with no signed-in user. `tasks.changes()` emits when it moves.
 
 | Code | Cause |
 |---|---|
@@ -1085,7 +1116,7 @@ A device write (save, patch, delete, increment) applies to the local copy and re
 | `read-write` | Read and write all records |
 | `owner` | Also share, transfer, delete |
 
-App owners/admins manage every database's access. Their own records reads and writes follow the database: sync off (see [Sync off](#sync-off)), read and write with no grant; app-held, read with no grant; a synced database a person holds, only with a grant like anyone's.
+Console admins manage every database's access, and read and write every database's records with no grant — synced or [sync off](#sync-off), app-held or held by a person. A database a [resource](AGENT_GUIDE_TO_PRIMITIVE_AGENTS.md) holds, such as an agent session's, still refuses direct writes.
 
 ### Sharing a synced database
 
@@ -1115,25 +1146,31 @@ App owners/admins manage every database's access. Their own records reads and wr
 
 With `sendEmail: true`, each new grantee gets an email; its link is `documentUrl` when you pass one, otherwise the app's base URL. Granting by email with `sendEmail: true` needs the app's base URL set (the invitation links to it). Grants by email work before the person joins (pending invitation): `listPendingInvitations()` lists them and `revokePendingInvitation(invitationId)` cancels one on this database only (the invitation and its other shares stay). Group grants follow group membership. Removing a grant turns the user's subscription `gone` at once: the local copy stays readable, new writes are refused `WRITE_ACCESS_DENIED`, and queued writes stay until access returns or you evict.
 
-CLI (app admin):
+CLI (console admin):
 
 ```bash
 primitive db3 permissions grant <db3-id> --user-id <id> --permission reader   # or --email; add --send-email [--url <url>] [--note <text>]
-primitive db3 permissions list <db3-id>
+primitive db3 permissions list <db3-id>                                       # --limit <n> [--cursor <c>]: one page
 primitive db3 permissions revoke <db3-id> --email <email>                     # or --user-id <id>
 primitive db3 pending-invitations list <db3-id>
 primitive db3 pending-invitations revoke <db3-id> <invitation-id>
 primitive db3 group-permissions grant <db3-id> --group-id <id> --permission reader
 primitive db3 group-permissions list <db3-id> --include-system
 primitive db3 group-permissions revoke <db3-id> <group-id>
-primitive db3 link-access set <db3-id> --level reader|read-write              # also get, clear
+primitive db3 link-access set <db3-id> --level reader|read-write              # prints the link; also rotate, get, clear
 ```
 
 `--url`/`--note` need `--send-email`. Revokes confirm; pass `-y` in scripts.
 
+The CLI `list` commands take `--limit`/`--cursor` for one page. Order: people by user id, groups by group, requests oldest first. A groups page (system groups filtered unless `includeSystem`) and an access-requests page (pending only) can be short or empty while `hasMore` is true: follow `nextCursor`.
+
 ### Access requests
 
-lets a member ask the owners; an owner calls `listAccessRequests()`, `approveAccessRequest(requestId)` or `denyAccessRequest(requestId)`. Every owner hearson a new or re-submitted request; the requester and every owner hearwhen any owner resolves it. Events cover every database the user owns (filter by `documentId`) and also arrive under `document:` names; use the `db3:` ones. Keep a pending list without polling: list on every connect (the client reports connected once these events reach it, so nothing falls between the list and the events), apply events at once, and while a list call runs keep the events in a buffer of its own and replay them over its answer, dropping an answer a newer call superseded.
+A member asks the owners with `requestAccess`; an owner calls `listAccessRequests()`, `approveAccessRequest(requestId)` or `denyAccessRequest(requestId)`. Every owner hears the created event on a new or re-submitted request; the requester and every owner hear the resolved event when any owner resolves it. Events cover every database the user owns (filter by `documentId`) and also arrive under `document:` names; use the `db3:` ones. Keep a pending list without polling: list on every connect (the client reports connected once these events reach it, so nothing falls between the list and the events), apply events at once, and while a list call runs keep the events in a buffer of its own and replay them over its answer, dropping an answer a newer call superseded.
+
+- Ask: `client.db3.permissions(id).requestAccess(RequestAccessOptions(permission = DocumentPermission.READER))`. Events: `JsBaoEvent.Db3AccessRequestCreated`, `JsBaoEvent.Db3AccessRequestResolved`.
+- Collect both events from one `client.events` collector, not one collector per type, so a resolved event never lands before its created one.
+
 ```kotlin
     var pending: Map<String, String?> = emptyMap() // requestId -> requesterId
         private set
@@ -1191,11 +1228,13 @@ CLI: `primitive db3 access-requests list|approve|deny <db3-id> [<request-id>]` (
 
 ### App access
 
-**App access** — every current and future member: `client.db3.setAppAccess(id, "reader" | "read-write" | null)` (app admin), `primitive db3 app-access set <db3-id> reader|read-write|none`, or in a function `ctx.api.db3.setAppAccess({ db3Id, body: { level } })` with capability `db3:setAppAccess`. Content only at its level (`reader` reads, `read-write` writes; no share/delete). Refused on a sync-off database.
+**App access** — every current and future member: `client.db3.setAppAccess(id, "reader" | "read-write" | null)` (console admin), `primitive db3 app-access set <db3-id> reader|read-write|none`, or in a function `ctx.api.db3.setAppAccess({ db3Id, body: { level } })` with capability `db3:setAppAccess`. Content only at its level (`reader` reads, `read-write` writes; no share/delete). Refused on a sync-off database.
 
 ### Public access
 
-**Public access** — lets server functions serve a database to callers who are not signed in (only while the app's `signedOutAccess` is on):(app owner or admin; a non-admin owner is refused 403), `primitive db3 public-access set <db3-id> reader|none`, or in a function `ctx.api.db3.setPublicAccess({ db3Id, body: { level: "reader" } })` with capability `db3:setPublicAccess`. Answers `{ id, level, changed, signedOutAccess }`. Not a sharing level: members with no grant still can't open, sync, list or read it. `db3.get` shows `publicAccess`, `publicAccessUpdatedBy`, `publicAccessUpdatedAt` to app admins, the owner, `read-write` grantees and functions while it is set. A function serves it with `requirePublicDb3` or `requireDb3Level(…, { orPublic: true })` in `authorize` (see [Server Functions](AGENT_GUIDE_TO_PRIMITIVE_SERVER_FUNCTIONS.md#serving-a-database-named-by-the-caller)). Populate it server-side — an admin tool's catalog load, or a scheduled function copying a figure computed from private data — and keep a public function that writes behind its own `authorize`, rate limit and usually Turnstile.
+**Public access** — lets server functions serve a database to callers who are not signed in (only while the app's `signedOutAccess` is on). Set it from the client with `setPublicAccess` (console admin; the database's own owner, without that, is refused 403), `primitive db3 public-access set <db3-id> reader|none`, or in a function `ctx.api.db3.setPublicAccess({ db3Id, body: { level: "reader" } })` with capability `db3:setPublicAccess`. Answers `{ id, level, changed, signedOutAccess }`. Not a sharing level: members with no grant still can't open, sync, list or read it. `db3.get` shows `publicAccess`, `publicAccessUpdatedBy`, `publicAccessUpdatedAt` to console admins, the owner, `read-write` grantees and functions while it is set. A function serves it with `requirePublicDb3` or `requireDb3Level(…, { orPublic: true })` in `authorize` (see [Server Functions](AGENT_GUIDE_TO_PRIMITIVE_SERVER_FUNCTIONS.md#serving-a-database-named-by-the-caller)). Populate it server-side — an admin tool's catalog load, or a scheduled function copying a figure computed from private data — and keep a public function that writes behind its own `authorize`, rate limit and usually Turnstile.
+
+- Client call: `client.db3.permissions(id).setPublicAccess(Db3PublicAccessLevel.READER)` (or `null`).
 
 ```kotlin
     val permissions = client.db3.permissions(db3Id)
@@ -1206,7 +1245,7 @@ CLI: `primitive db3 access-requests list|approve|deny <db3-id> [<request-id>]` (
 
 ### Checking access
 
-Device: `client.db3.get(id)` → `{ …, permission, accessSource }` for the signed-in user. Function: `auth.db3(id, type).permissions()` in `authorize` (caller's level or `null`); `ctx.api.db3.validateAccess({ db3Id, body: { userId } })` → `{ hasAccess, permission?, accessSource? }` for any member (always pass `userId`; omitted, it describes the function's app authority). CLI: `primitive db3 access get <db3-id> --user-id <id>`. An app role is not a content grant. Sync-off databases answer no access for members.
+Device: `client.db3.get(id)` → `{ …, permission, accessSource, accessSourceId? }` for the signed-in user, the source named as `validateAccess` names it. Function: `auth.db3(id, type).permissions()` in `authorize` (caller's level or `null`); `ctx.api.db3.validateAccess({ db3Id, body: { userId } })` → `{ hasAccess, permission?, accessSource?, accessSourceId? }` for any member (always pass `userId`; omitted, it describes the function's app authority). `accessSource` `collection` (a collection's member) or `group` carries the collection's or group's id in `accessSourceId`; a group reached through a collection shared with it reads as that group. CLI: `primitive db3 access get <db3-id> --user-id <id>` (`SOURCE_ID`). An app role is not a content grant. Sync-off databases answer no access for members.
 
 ### Collections
 
@@ -1221,7 +1260,7 @@ A collection is a set of databases shared together: its members reach every data
     // One grant covers the whole set — including databases added later.
     client.collections.addMember(
         collection.collectionId,
-        CollectionMemberParams.Email("alice@example.com", role = CollectionRole.EDITOR),
+        AddCollectionMemberParams.email("alice@example.com", role = CollectionRole.EDITOR),
     )
 ```
 
@@ -1239,10 +1278,10 @@ A collection is a set of databases shared together: its members reach every data
     // Share with a group (reaches every database in the collection).
     client.collections.addGroupMember(collectionId, groupId = "engineering", role = CollectionRole.EDITOR)
 
-    // Share with an individual user. `CollectionMemberParams.Email(...)` also
+    // Share with an individual user. `AddCollectionMemberParams.email(...)` also
     // works for a deferred grant that resolves on signup, exactly like
     // databases and groups.
-    client.collections.addMember(collectionId, CollectionMemberParams.User(targetUserId, role = CollectionRole.VIEWER))
+    client.collections.addMember(collectionId, AddCollectionMemberParams.user(targetUserId, role = CollectionRole.VIEWER))
 ```
 
 `collections.listDb3` lists the databases in a collection, each with the caller's `permission`, `addedAt` and `addedBy`; databases the caller can't open are left out. A page can be short while `hasMore` is true, so follow `nextCursor` until it is false. A caller who can't see the collection gets 404.
@@ -1253,7 +1292,7 @@ A collection is a set of databases shared together: its members reach every data
     while (true) {
         databases += page.items // each with your `permission`, `addedAt` and `addedBy`
         if (!page.hasMore) break
-        page = client.collections.listDb3(collectionId, PaginationOptions(cursor = page.nextCursor))
+        page = client.collections.listDb3(collectionId, cursor = page.nextCursor)
     }
 ```
 
@@ -1263,7 +1302,7 @@ A collection is a set of databases shared together: its members reach every data
     val pending = client.collections.listPendingInvitations(collectionId)
 ```
 
-Which collections a database is in: a member sees the ones they belong to, an app owner or admin every one. A page can be short or empty while `hasMore` is true, so follow `nextCursor` to the end.
+Which collections a database is in: a member sees the ones they belong to, a console admin every one. A page can be short or empty while `hasMore` is true, so follow `nextCursor` to the end.
 
 ```kotlin
     val names = mutableListOf<String>()
@@ -1333,11 +1372,11 @@ In a function, `ctx.api` rejects with a `ShareLimitError` (`errorCode: "SHARE_LI
 
 ### Custody
 
-Every database has a `custodian`: `user:<userId>` (holder and owner; a member's own creates, a function's creates for its caller) or `app` (no owner; created from the CLI's admin token with no custodian, by an app admin naming `custodian: "app"`, or by a function naming it with capability `db3:transfer`). Transfer: owner → another member (old owner keeps `read-write`); to/from the app needs an app admin (`primitive db3 transfer <db3-id> app`) or `ctx.api.db3.transfer({ db3Id, body: { to } })` with `db3:transfer`. A transfer to the app removes the previous owner's grant (they keep only group or app access; their subscriptions turn `gone`, `permission`); a grant made right after it reopens their live subscriptions on its own. When a member leaves the app, databases they hold pass to the app if another user holds an accepted grant, any group is granted, the database belongs to a collection (above), or app access is set (link access and unaccepted invitations don't count); otherwise they are deleted. List by holder: `primitive db3 list --custodian app|user:<id>`; every database a member can open: `primitive db3 list --user-id <id> [--via held,shared,app]` (one row per `via`, sync-off databases included).
+Every database has a `custodian`: `user:<userId>` (holder and owner; a member's own creates, a function's creates for its caller) or `app` (no owner; created from the CLI with no `--owner` or with `--owner app` — `primitive db3 create <title> --owner <userId|email>` makes a member the holder —, by a console admin naming `custodian: "app"`, or by a function naming it with capability `db3:transfer`). Transfer: owner → another member (old owner keeps `read-write`); to/from the app needs a console admin (`primitive db3 transfer <db3-id> app`) or `ctx.api.db3.transfer({ db3Id, body: { to } })` with `db3:transfer`. A transfer to the app removes the previous owner's grant (they keep only group or app access; their subscriptions turn `gone`, `permission`); a grant made right after it reopens their live subscriptions on its own. When a member leaves the app, databases they hold pass to the app if another user holds an accepted grant, any group is granted, the database belongs to a collection (above), or app access is set (link access and unaccepted invitations don't count); otherwise they are deleted. List by holder: `primitive db3 list --custodian app|user:<id>`; every database a member can open: `primitive db3 list --user-id <id> [--via held,shared,app]` (one row per `via`, sync-off databases included).
 
 `client.db3.listMine()` lists the databases the signed-in user can open: held, shared with them, then app access, each entry naming its listing as `via`. Pass `via` to read only some; page with `cursor`. A sync-off database is not listed (the admin listing still shows it).
 
-**Renaming.** `client.db3.update(id, { title })` sets the title `get` and `listMine` answer, and resolves with the database as `get` does. Its owner, a `read-write` grant or link, and app owners and admins rename it; anyone else is refused 403 `DOC_ACCESS_DENIED`. The title is stored trimmed (blank or over 255 characters: 400). Connected devices of direct-grant holders get the new title at once (`stored()` entries carry `title`); others see it at their next read. A local-only database is renamed on the device, nothing sent (`INVALID_ARGUMENT` for a blank or long title). CLI: `primitive db3 update <db3-id> --title <title>`; function: `ctx.api.db3.update({ db3Id, body: { title } })`, no capability. Don't rename through `documents.update`.
+**Renaming.** `client.db3.update(id, { title })` sets the title `get` and `listMine` answer, and resolves with the database as `get` does. Its owner, a `read-write` grant or link, and console admins rename it; anyone else is refused 403 `DOC_ACCESS_DENIED`. The title is stored trimmed (blank or over 255 characters: 400). Connected devices of direct-grant holders get the new title at once (`stored()` entries carry `title`); others see it at their next read. A local-only database is renamed on the device, nothing sent (`INVALID_ARGUMENT` for a blank or long title). CLI: `primitive db3 update <db3-id> --title <title>`; function: `ctx.api.db3.update({ db3Id, body: { title } })`, no capability.
 
 ```kotlin
     val db = client.db3.update(db3Id, title = "Rivera household")
@@ -1357,11 +1396,118 @@ Every database has a `custodian`: `user:<userId>` (holder and owner; a member's 
     val shared = client.db3.listMine(Db3ListMineOptions(via = listOf(Db3Via.SHARED)))
 ```
 
+**What changed since.** `client.db3.changes(Db3ChangesOptions(since = lastSince))` answers which databases the signed-in user reaches changed since `since`, one `Db3ChangesPage` at a time: `items` (`Db3ChangeItem`: `id`, `reason`, `title`, `tags`, `type`, `modifiedAt`, `custodian`, `permission`) for databases the user holds or was granted directly, `sources` (`Db3ChangeSource`: `container` `Db3ChangesContainer.AppWide`, `.Group(groupType, groupId)` or `.Collection(collectionId)`, with `changed`, `more`, `latestChangeAt`) for each container they reach others through. Follow `nextCursor` while `hasMore`, past short or empty pages; the last page's `since` is the next call's. No `since` pages the full current state as `Db3ChangeReason.Current`. Item reasons: `Modified`, `AccessGained`, `Current`, and the id-only removals `AccessLost`, `Deleted`, `Removed` (`isRemoval`); an unknown one is `Db3ChangeReason.Unknown(value)`. Pass a source's `container` back as `source` to page its changed databases, or `expandAll = true` for every changed database as an item and no sources. Items come in no fixed order; key them by id. If another user signs in, or the user signs out, while a call is awaited, it throws `JsBaoError` `UNAVAILABLE` and answers nothing.
+
+```kotlin
+    var page = client.db3.changes(Db3ChangesOptions(since = lastSince))
+    var next = held.toMutableMap() // what `held` becomes once the walk ends
+    val sources = mutableListOf<Db3ChangeSource>()
+    var resyncing = false
+    while (true) {
+        // Any page can ask for a resync, not only the first.
+        val resync = page.resyncRequired
+        if (resync?.retryAfter != null) return emptyList<Db3ChangeSource>() to lastSince // building or lag: try again later
+        if (resync != null && !resyncing) {
+            // generation or expired: from this page on, the pages are the full current state.
+            resyncing = true
+            next = mutableMapOf()
+            sources.clear()
+        }
+        for (item in page.items) {
+            if (item.isRemoval) next.remove(item.id) else next[item.id] = item.title ?: ""
+        }
+        sources += page.sources
+        if (!page.hasMore) break
+        page = client.db3.changes(Db3ChangesOptions(since = lastSince, cursor = page.nextCursor))
+    }
+    // Replace what you hold only once the walk ends, and keep the last page's since for the next call.
+    held.clear()
+    held.putAll(next)
+```
+
+```kotlin
+    val first = client.db3.changes(Db3ChangesOptions(since = since))
+    for (source in first.sources) {
+        if (source.reason != Db3ChangeSourceReason.Modified && source.reason != Db3ChangeSourceReason.AccessGained) continue
+        var page = client.db3.changes(Db3ChangesOptions(since = since, source = source.container))
+        while (true) {
+            for (item in page.items) println("${item.reason.value} ${item.id}")
+            if (!page.hasMore) break
+            page = client.db3.changes(Db3ChangesOptions(since = since, source = source.container, cursor = page.nextCursor))
+        }
+    }
+
+    // Or every changed database as an item, with no sources:
+    val flat = client.db3.changes(Db3ChangesOptions(since = since, expandAll = true))
+```
+
+`resyncRequired` is null normally. `Building` and `Lag` carry no list and `retryAfter` (seconds): retry with the same `since`. `Generation` and `Expired` page the full current state: replace what the client holds once the walk ends. Check every page.
+
+**Watch out when applying changes:** a removal can name a database the client never held: drop an unknown id. In a source's list and with `expandAll`, `AccessGained` can be a raised level on a database already held: treat it as `Modified`. Admin tokens get `HttpError` 403 `DB3_CHANGES_USER_ONLY`; a cursor the server did not issue is 400 `VALIDATION_FAILED`.
+
+**Hearing changes live.** A connected client raises `JsBaoEvent.Db3Changed` (`changes` of `Db3LiveChange`: `id`, `reason`, and `changedAt` on `Modified` and `AccessGained`, null on a removal; plus `more`) for databases the user reaches directly, and `JsBaoEvent.SourceChanged` (`sources` of `Db3LiveSourceChange`: `container` and `reason`; plus `more`) once per container per batch. They are hints: walk `changes` when one arrives and on every `StatusChanged` to `CONNECTED` (nothing is replayed while offline), one walk at a time. Events start once the app tracks changes (its first `changes()` call). Expect up to about 15 seconds of delay.
+
+```kotlin
+    // One walk at a time: an event only marks a walk as due, and the events
+    // that arrive during a walk run one more walk after it.
+    val due = Channel<Unit>(Channel.CONFLATED)
+    coroutineScope {
+        launch {
+            client.events.collect { event ->
+                when {
+                    // The events are hints: `changes` is the truth, and `more` only says the
+                    // event left something out. Each one just marks a walk as due.
+                    event is JsBaoEvent.Db3Changed || event is JsBaoEvent.SourceChanged -> due.trySend(Unit)
+                    // Nothing is replayed while the socket is closed: walk again on every connect.
+                    event is JsBaoEvent.StatusChanged && event.status == ConnectionStatus.CONNECTED -> due.trySend(Unit)
+                    else -> Unit
+                }
+            }
+        }
+        due.trySend(Unit)
+        while (true) {
+            due.receive()
+            // A failed walk (say, the network dropped) must not stop the watcher:
+            // the next event or connect walks again. Cancellation still ends it.
+            try {
+                refresh()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                println("refresh failed: $e")
+            }
+        }
+    }
+```
+
+**Watch out with the events:** `more` true means the event left something out: call `changes`. An unknown reason is `Unknown(value)`: call `changes`.
+
+**Searching.** `client.db3.search(Db3SearchOptions(text, matchAnyWord, prefix, tags, type, changedSince, orderBy, limit, cursor))` (all optional) answers the databases the user reaches as `Db3SearchPage` (`items`, `asOf`, `nextCursor`, `hasMore`); a `Db3SearchItem` has `id`, `title`, `tags`, `type`, `modifiedAt`, `custodian`, `permission`, and `score` with `text`. `orderBy`: `Db3SearchOrder.RELEVANCE` (default with `text`) or `MODIFIED_AT`. `changedSince` is an ISO-8601 string. Follow `nextCursor` past short or empty pages. A change of user while it is awaited throws `UNAVAILABLE`, as for `changes`.
+
+```kotlin
+    val found = mutableListOf<Db3SearchItem>()
+    var options = Db3SearchOptions(text = text, tags = listOf("finance"))
+    try {
+        var page = client.db3.search(options)
+        while (true) {
+            found += page.items // best match first, each with its score
+            if (!page.hasMore) break
+            options = options.copy(cursor = page.nextCursor)
+            page = client.db3.search(options)
+        }
+    } catch (error: HttpError) {
+        val unavailable = error.db3DirectoryUnavailable ?: throw error
+        return emptyList<Db3SearchItem>() to unavailable.retryAfter // search again after this many seconds
+    }
+```
+
+**Watch out when searching:** until the app's first search has built its index, and while it lags, `search` throws `HttpError` 503 `DB3_DIRECTORY_UNAVAILABLE` and no list; `error.db3DirectoryUnavailable` has `cause` (`Db3DirectoryUnavailableCause.Building`, `Shard`, `Lag`, `Applier`, `Queue`, or `Unknown`) and `retryAfter`: search again after `retryAfter` seconds. Link-only, public and resource-held databases are not searched.
+
 A server function lists a named member's databases with `ctx.api.db3.listHeldByUser({ userId })` and `ctx.api.db3.listSharedWithUser({ userId })` (the `held` and `shared` entries, sync-off databases included in the held one; filter with `tag` and `type`, and keep following `nextCursor` past short pages), and resolves, binds and removes their aliases with `ctx.api.db3.aliases.resolve({ scope: "user", aliasKey, userId })`, `set({ scope: "user", aliasKey, body: { documentId, userId } })` and `delete({ scope: "user", aliasKey, userId })`. See the [Server Functions guide](AGENT_GUIDE_TO_PRIMITIVE_SERVER_FUNCTIONS.md#a-members-collections-databases-and-profile).
 
 ### Aliases
 
-An alias is a per-user key (`scope: "user"`) that names one database. `getOrCreateWithAlias` finds or creates the database behind it; `client.db3.aliases` binds a key to an existing database (`set`), reads it back (`resolve`: the database's row with `alias`, orwhen the key names nothing) and removes it (`delete`; the database stays, and a missing key is not an error).
+An alias is a per-user key (`scope: "user"`) that names one database. `getOrCreateWithAlias` finds or creates the database behind it; `client.db3.aliases` binds a key to an existing database (`set`), reads it back (`resolve`: the database's row with `alias`, or no row when the key names nothing) and removes it (`delete`; the database stays, and a missing key is not an error).
 
 ```kotlin
     client.db3.aliases.set(SetAliasParams(scope = DocumentAliasScope.USER, aliasKey = "archive", documentId = db3Id))
@@ -1373,14 +1519,14 @@ An alias is a per-user key (`scope: "user"`) that names one database. `getOrCrea
     client.db3.aliases.delete(AliasRef(DocumentAliasScope.USER, "archive"))
 ```
 
-- `userId` defaults to the signed-in user; only an app owner or admin may name another member (`403` otherwise).
+- `userId` defaults to the signed-in user; only a console admin may name another member (`403` otherwise).
 - Keys are case-insensitive: they are stored lowercased.
 - A key names only a database: `set` naming any other id throws `409 NOT_A_DB3`, and so do `resolve` and `delete` of a key bound to one; an id that is no database of the app throws `404 DB3_NOT_FOUND`.
 - `set` re-points an existing key; pass `mustNotExist: true` to get `409 alias_exists` instead.
 
 ### A per-user database the user can only read
 
-A function creates (or finds) a user's database with that user as its only reader in one call: `permission: "reader"` on `ctx.api.db3.getOrCreateWithAlias` writes no owner row and one `reader` grant for the alias's user, who never holds write access. The function declares `db3:setOwnerRow`. Fill its records from a function (`ctx.db3(id, type)` without `asUser`) or with a console-admin credential: the database is synced and user-held, so an app owner or app admin with no grant on it is refused `403` on its records until granted `read-write`.
+A function creates (or finds) a user's database with that user as its only reader in one call: `permission: "reader"` on `ctx.api.db3.getOrCreateWithAlias` writes no owner row and one `reader` grant for the alias's user, who never holds write access. The function declares `db3:setOwnerRow`. Fill its records from a function (`ctx.db3(id, type)` without `asUser`) or with a console-admin credential: a console admin reads and writes any synced database's records with no grant.
 
 ```toml
 # primitive/dev/functions/open-inbox.toml
@@ -1410,7 +1556,7 @@ export default defineFunction("open-inbox", {
 
 `permission` (`owner` by default, `read-write`, `reader`) applies only when the call creates the database. Without it, the alias's user holds the database as owner, whoever calls.
 
-An app owner or admin can make the same call from a client; a member passing a level other than `owner` is refused `403`. A `reader` database the caller creates for themselves is read-only on their device at once: a save is refused there and nothing is sent.
+A console admin can make the same call from a client; a member passing a level other than `owner` is refused `403`. A `reader` database the caller creates for themselves is read-only on their device at once: a save is refused there and nothing is sent.
 
 ```kotlin
     val inbox = client.db3.getOrCreateWithAlias(
@@ -1425,7 +1571,7 @@ An app owner or admin can make the same call from a client; a member passing a l
 
 ### Sync off
 
-`sync: false` at create (`primitive db3 create … --sync off`) or `client.db3.setSync(id, false)` / `primitive db3 sync set <db3-id> off` / `ctx.api.db3.setSync({ db3Id, body: { sync: false } })` (capability `db3:setSync`); app admins and app owners only. Effects: subscribers dropped (`db3:gone`, `sync-off`), socket opens refused `DB3_SYNC_OFF`, every user content action refused (the owner keeps delete and transfer), left out of every member's listing (`listMine`, the group and collection listings), grants suspended, new grants refused `DB3_SYNC_OFF_NO_SHARING`, app access refused. Functions and admins keep full read/write. Flipping back restores grants; a flip never rebuilds data.
+`sync: false` at create (`primitive db3 create … --sync off`) or `client.db3.setSync(id, false)` / `primitive db3 sync set <db3-id> off` / `ctx.api.db3.setSync({ db3Id, body: { sync: false } })` (capability `db3:setSync`); console admins only. Effects: subscribers dropped (`db3:gone`, `sync-off`), socket opens refused `DB3_SYNC_OFF`, every user content action refused (the owner keeps delete and transfer), left out of every member's listing (`listMine`, the group and collection listings), grants suspended, new grants refused `DB3_SYNC_OFF_NO_SHARING`, app access refused. Functions and admins keep full read/write. Flipping back restores grants; a flip never rebuilds data.
 
 Serve a sync-off database through functions that check the caller and filter:
 
@@ -1467,7 +1613,7 @@ Store another system's id in a `unique` field and import with `upsertOn` it; let
 
 - **Hiding records in the UI is not access control.** A synced database is on every reader's device in full. Split it, or turn sync off and serve it through functions.
 - **Wait for `available` before reading** a database the device may not hold yet; otherwise `DB3_NOT_RESIDENT`.
-- **Index what you filter on.** An unindexed equality filter reads every record of the model; development builds log a warning.
+- **Index the fields you filter on, and only those.** A query on an unindexed field reads every record of the model (its `cost.rowsRead` shows it). Every index also has a write cost, on the server and on every synced device, so leave fields you don't filter on unindexed; an index can be added later.
 - **The first subscribe downloads the whole database** — show `state.progress`; keep databases partitioned so a device holds only what its user needs. An interrupted download (reload, closed tab or app, dropped connection) continues where it stopped at the next subscribe while the database still keeps that download, even if more data arrived since, so `progress` may start above 0; otherwise it starts over.
 - **Unsent writes live only on the device** — surface `state.pendingWrites`.
 - **`entriesBehind: 0` offline is not current** — it is what the device last heard; when `live` is false, judge by `asOf` or `maxDrift.ageMs`.

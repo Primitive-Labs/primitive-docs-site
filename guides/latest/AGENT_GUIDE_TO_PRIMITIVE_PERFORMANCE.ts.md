@@ -126,7 +126,7 @@ The server function tips below give the technique for each.
 
 ## Database tips
 
-- **Add an index only when profiling shows a read needs it.** Every index adds cost to every write, on the server and on each synced device, and most reads are fast without one. To find a read that needs one, rank the app's reads with `primitive analytics db3-queries`, explain the suspect (`--explain` on `primitive db3 records query`), and compare `cost.rowsRead` before and after. An index only server reads need can be registered with `on: "server"`, so devices don't pay for it. See [Indexes](AGENT_GUIDE_TO_PRIMITIVE_DATABASES.md#indexes).
+- **Index the fields you filter on, and only those.** A query on an unindexed field reads every record of the model, and every index adds cost to every write, on the server and on each synced device. To find a read that needs one, rank the app's reads with `primitive analytics db3-queries`, explain the suspect (`--explain` on `primitive db3 records query`), and compare `cost.rowsRead` before and after. An index only server reads need can be registered with `on: "server"`, so devices don't pay for it. The Databases guide owns the rule: see [Indexes](AGENT_GUIDE_TO_PRIMITIVE_DATABASES.md#indexes).
 - **Count and aggregate instead of loading rows** when all you need is a number. This holds on the device and on the server.
 - **Name a `limit` on every server query.** Without one a query answers 100 records, and code that ignores `hasMore` silently drops the rest. Page larger reads by cursor.
 - **Fetch related records in the same read.** An `include` returns a record's related records with it, and `batchRead` answers several independent reads in one call.
@@ -177,6 +177,32 @@ Measure before and after every change, and keep a change only if the numbers mov
 - **Read a task's steps.** `primitive functions runs steps <function-id> <run-id>` lists each step with its duration.
 - **Measure database work in rows.** `cost.rowsRead` and `cost.rowsWritten` on a server read or batch show what it cost the database.
 - **Pin the call count in a unit test.** Run the handler against a fake database and assert the number of reads and batches it makes. An edit that adds a round trip then fails a test.
+
+### Timing calls on the client
+
+The client emits `requestTiming` for every app-API request and every socket request it waits on (a channel subscribe, an upload-URL request, a state-vector check), whether or not reporting is on. Use it to find the calls a user waits on.
+
+```typescript
+  client.on("requestTiming", (timing) => {
+    if (!timing.slow) return;
+    log(`${timing.method} ${timing.route}: ${Math.round(timing.durationMs)} ms` +
+      ` (server ${timing.serverMs ?? "?"} ms, network ${timing.networkMs ?? "?"} ms, request ${timing.requestId ?? "-"})`);
+  });
+```
+
+| Field | Meaning |
+|---|---|
+| `transport`, `method` | `http` and the HTTP method, or `ws` and `WS` |
+| `route` | The path with ids as `:id`; the operation name for `ws` |
+| `durationMs` | From sending until the status and headers arrived (`ws`: until the answering frame) |
+| `status`, `ok` | `status` is `null` for a request that failed before an answer, and for `ws` |
+| `serverMs`, `networkMs` | The `Server-Timing` total, and `durationMs` minus it floored at 0; `null` without the header and for `ws` |
+| `requestId` | The `cf-ray` id without its `-<colo>` suffix, as `primitive analytics slow` lists it; otherwise `null` |
+| `slow` | `durationMs` over the threshold: 500 ms, or `slowThresholdMs` |
+
+`performanceReporting: true` (or `{ slowThresholdMs, sampleRate }`) sends each slow call and a sample of the rest (default 1%; `sampleRate` must be the reciprocal of a whole number from 1 to 10,000) to `POST analytics/client-timings`, at most once a minute, when the page is hidden and on `disconnect()`. A value it cannot use is refused when the client is built (`INVALID_ARGUMENT`). `primitive init` writes the project's answer to `primitive/config.json` as `performanceReporting`, which the web template passes to `initializeClient`.
+
+**Watch out when reporting:** a call that started under one user and finished after a sign-in, a sign-out or a user change is emitted but not reported, and the queue is dropped at each such change; report from `requestTiming` yourself only if you also check who is signed in.
 
 ## Checklist
 

@@ -1,6 +1,6 @@
 # Agent Guide to Primitive Access Control
 
-A server function's own call gate is a method you write: every version pushed today defines an `authorize` method that decides who may call it in code (below). The other gates use CEL — test a CEL rule as a regular member, because app owners and admins bypass rules; an `authorize` method gives them no such bypass.
+A server function's own call gate is a method you write: every version pushed today defines an `authorize` method that decides who may call it in code (below). The other gates use CEL — test a CEL rule as a regular member, because a console admin (someone who runs the app through the console or CLI, as opposed to an app user, a regular member) bypasses rules; an `authorize` method gives them no such bypass.
 
 ## First rule
 
@@ -28,7 +28,7 @@ verification section.
 | `user.userId` | Caller's user ID (`''` when unauthenticated) |
 | `user.role` | Caller's app role |
 | `isAnonymous()` | True when the caller has no account (unauthenticated request); `!isAnonymous()` ⇒ any signed-in member. Matters where anonymous access is reachable, e.g. a `public` blob bucket |
-| `hasRole(role)` | App role check: `"owner"` \| `"admin"` \| `"member"` (app-level role — distinct from a database's `owner` permission) |
+| `hasRole(role)` | Deprecated: an app user's role is always `"member"`; use `isMemberOf()`/`hasGroupRole()` instead. App role check: `"owner"` \| `"admin"` \| `"member"` (app-level role — distinct from a database's `owner` permission) |
 | `isMemberOf(groupId)` | Caller holds any role on the group |
 | `hasGroupRole(groupId, role)` | Caller's group role is `role` or higher (`owner` > `manager` > `member`); an unknown role literal is refused at save (`INVALID_GROUP_ROLE`) |
 | `memberGroups()` | List of groupIds the caller holds a role on |
@@ -143,7 +143,7 @@ Declare `profile` as an object property of `inputSchema` with its own `propertie
 |---|---|---|---|
 | `http` (invoke or start) | The caller | The listed keys (`{}` for `input: []`) | `403`/`404` before a run id exists; the call's invocation log records it `denied` |
 | `function` (a nested start) | The chain's root caller, the same at every level however deep it nests; `null` when a trigger rooted it. `auth.trigger.functionKey` names only the parent directly above | The listed keys | Same as `http`. Every level's own `authorize` runs — a parent's `ctx.functions.start` is the capability to try, not a bypass |
-| `manual` (`--as system`) | The admin who ran it, with role `"admin"` | The listed keys | Same as `http` |
+| `manual` (`--as system`) | The app's system identity, `{ userId: "sys:<appId>", email: null, role: "admin" }` | The listed keys | Same as `http` |
 | `tool` | The turn's initiator | The listed keys | `AGENT_TOOL_ACCESS_DENIED`, the tool error the model reads; logged the same way |
 | `context`, `history` | The turn's initiator | The whole input | Fails the turn; logged the same way |
 | `webhook` | `null` | The whole input | The run settles `denied`; the provider still gets its normal answer |
@@ -155,8 +155,8 @@ Declare `profile` as an object property of `inputSchema` with its own `propertie
 
 | Member | Reads |
 |---|---|
-| `auth.user` | `{ userId, email, role }` or `null`. Agent tool/context/history: the turn's user. Nested start: the chain's first caller. `--as system`: the admin, role `"admin"` |
-| `auth.hasRole(role)` | Exact app role match (`"owner"` \| `"admin"` \| `"member"`) |
+| `auth.user` | `{ userId, email, role }` or `null`. Agent tool/context/history: the turn's user. Nested start: the chain's first caller. `--as system`: the app's system identity (`sys:<appId>`), role `"admin"` |
+| `auth.hasRole(role)` | Deprecated: always `"member"`. Exact app role match (`"owner"` \| `"admin"` \| `"member"`) |
 | `auth.memberships()`, `auth.isMemberOf(groupId)`, `auth.memberGroups()`, `auth.hasGroupRole(groupId, role)` | The caller's membership list, with the same one-argument forms as CEL |
 | `auth.collections.resolveRole(collectionId)` | Caller's collection role, or `null` |
 | `auth.db3(db3Id, type).permissions()` / `.model(m).get(id)` / `.query(...)` | The caller's level on the database (`reader` \| `read-write` \| `owner` \| `null`), and its records on the app's authority, typed like `ctx.db3` |
@@ -174,23 +174,28 @@ No write, secret, integration, or start call reaches the platform from `auth` �
 |---|---|---|
 | `allowAnyone()` | `null` | `authorize: allowAnyone()` |
 | `requireSignedIn()` | `{ userId }` | `authorize: requireSignedIn()` |
-| `requireRole(role)` | `{ userId, role }` | `authorize: requireRole("admin")` — ranked owner > admin > member |
+| `requireRole(role)` | `{ userId, role }` | Deprecated: an app user's role is always `"member"`. Use `requireMember(() => <group id>)` on a group of your own instead |
 | `requireMember(groupIdOf, role?)` | `{ userId, groupId, role }` | `authorize: requireMember((input) => input.teamId, "manager")` |
 | `requireCollectionRole(collectionIdOf, minRole)` | `{ userId, collectionId, role }` | `authorize: requireCollectionRole((input) => input.collectionId, "editor")` |
 | `requireDb3Level(db3IdOf, type, minLevel, options?)` | `{ db3Id, via, level }` | `authorize: requireDb3Level((input) => input.db3Id, "project", "read-write")` — owner > read-write > reader; `{ orPublic: true }` (with `"reader"`) also admits anyone while the database is public |
 | `requirePublicDb3(db3IdOf, type?)` | `{ db3Id }` | `authorize: requirePublicDb3((input) => input.db3Id)` — anyone while the database is public |
+| `requireToken(tokenOf)` | `{ args, tokenId }` | `authorize: requireToken((input) => input.token)` — anyone presenting an action token signed for this function (SERVER_FUNCTIONS guide, "Signed action links") |
+| `requireInvitation(tokenOf)` {{ status: decl:requireInvitation }} | `{ invitationId, inviterId, role, shared, sharedTruncated }` | `authorize: requireInvitation((input) => input.inviteToken)` — anyone presenting the token of an open invitation of the app (SERVER_FUNCTIONS guide, "Admitting the holder of an invitation") |
 | `allowCallers(rules)` | varies | admits by door, see below |
 
-A selector denies `INVALID` when it can't read an id off the input. The two database helpers answer every caller they don't admit `404 NOT_FOUND`. Helpers are ordinary `async (input, auth) => decision` functions — call one from inside a custom `authorize` and `await` its decision to compose checks.
+A selector denies `INVALID` when it can't read an id or token off the input. The two database helpers, `requireToken` and `requireInvitation` answer every caller they don't admit `404 NOT_FOUND`. Helpers are ordinary `async (input, auth) => decision` functions — call one from inside a custom `authorize` and `await` its decision to compose checks.
 
-`allowCallers({ webhook?, cron?, manual?, db3?, functions?: string[], agents?: boolean | AuthorizeFn, users?: AuthorizeFn })` admits by the caller's door: `users` decides `http` calls only; `agents: true` applies the `users` rule to the agent tool/context/history doors too, or pass a function to decide them separately; `webhook`/`cron`/`manual`/`db3` admit on `true`; `functions` lists the parent function keys admitted for a nested start. A door with no rule, including one added later, is denied:
+`allowCallers({ webhook?, cron?, manual?, db3?, functions?: string[], agents?: boolean | AuthorizeFn, users?: AuthorizeFn, usersBatch?: boolean | string[] })` admits by the caller's door: `users` decides `http` calls only; `agents: true` applies the `users` rule to the agent tool/context/history doors too, or pass a function to decide them separately; `webhook`/`cron`/`manual`/`db3` admit on `true`; `functions` lists the parent function keys admitted for a nested start; `usersBatch` admits a users walk's batch, every walk on `true` or only the walks started from the listed function keys. A door with no rule, including one added later, is denied:
 
 ```ts
-import { allowCallers, defineFunction, requireRole } from "primitive-functions";
+import { allowCallers, defineFunction, requireMember } from "primitive-functions";
+
+// The id the editors group's create returned.
+const EDITORS_GROUP_ID = "01JD7E8V3K9Q2N6R4T5W0X1Y2Z";
 
 export default defineFunction("daily-sweep", {
   input: [],
-  authorize: allowCallers({ cron: true, manual: true, users: requireRole("admin") }),
+  authorize: allowCallers({ cron: true, manual: true, users: requireMember(() => EDITORS_GROUP_ID) }),
   handler: async () => ({ swept: true }),
 });
 ```
@@ -198,11 +203,14 @@ export default defineFunction("daily-sweep", {
 `agents: true` lets one check cover both a member's own call and the same function run as an agent tool for that member's turn:
 
 ```ts
-import { allowCallers, defineFunction, requireRole } from "primitive-functions";
+import { allowCallers, defineFunction, requireMember } from "primitive-functions";
+
+// The id the editors group's create returned.
+const EDITORS_GROUP_ID = "01JD7E8V3K9Q2N6R4T5W0X1Y2Z";
 
 export default defineFunction("send-reminder", {
   input: ["householdId"],
-  authorize: allowCallers({ agents: true, users: requireRole("admin") }),
+  authorize: allowCallers({ agents: true, users: requireMember(() => EDITORS_GROUP_ID) }),
   handler: async (input: { householdId: string }) => {
     await sendReminder(input.householdId);
     return { sent: true };
@@ -210,7 +218,7 @@ export default defineFunction("send-reminder", {
 });
 ```
 
-An admin's own call and a tool call driven by an admin's turn both pass `users`; a tool call driven by a member's turn is denied on either door. Give `agents` a function of its own to admit a caller the `users` rule would refuse.
+A member of the editors group's own call and a tool call driven by their turn both pass `users`; a tool call driven by another member's turn is denied on either door. Give `agents` a function of its own to admit a caller the `users` rule would refuse.
 
 ### Porting an `access` rule
 
@@ -221,12 +229,11 @@ A function deployed before `authorize` runs under its stored `access` rule, whic
 | `"true"` | `requireSignedIn()` |
 | `"false"` | `allowCallers({})` |
 | `isMemberOf('<group id>')` | `requireMember(() => "<group id>")` |
-| An admin-only rule | `requireMember(() => ADMINS_GROUP_ID)` — a group the app keeps for its admins |
 
-App roles are going away, so model an app's admins as a group and keep its id where the function reads it; the table uses no role check.
+App roles are going away, so a rule that singled out a role ports to a group check: create a group for the purpose and keep its id where the function reads it; the table uses no role check.
 
 - **`"true"` is not `allowAnyone()`.** `"true"` admitted signed-in callers; `allowAnyone()` makes no check, and a writing function using it needs `public = true`, which also admits signed-out callers. Port `"true"` to `requireSignedIn()`.
-- **No admin bypass.** A stored rule let admins through whatever it said; `authorize` admits only who it names. A cron or webhook function lists `manual: true` in `allowCallers` to stay startable by hand.
+- **No role gives an implicit pass.** A stored rule let a role through whatever it said; `authorize` admits only who it names — app users are always `"member"`. Put whichever group should pass in the check with `requireMember()`. A cron or webhook function lists `manual: true` in `allowCallers` to stay startable by hand.
 
 ### `ctx.reauthorize()`
 
@@ -255,7 +262,7 @@ Call `fail(code, message?)` from a handler to end it with your own code; the cal
 `primitive functions authorize <key>` runs only `authorize` — the handler never runs — through an admin-only endpoint, and prints the decision:
 
 ```bash
-primitive functions authorize <key> --user <id> --role <role> --trigger <door> --runtime request --input '{"classId":"c-1"}'
+primitive functions authorize <key> --user <id> --trigger <door> --runtime request --input '{"classId":"c-1"}'
 primitive functions authorize <key> --cases          # run functions/<key>.auth.json
 primitive functions authorize --cases --all          # run every case file in the tree
 ```
@@ -263,13 +270,12 @@ primitive functions authorize --cases --all          # run every case file in th
 | Flag | |
 |---|---|
 | `--user <id>` | `auth.user`: an app user id or an `@fixture` alias. Default: no user |
-| `--role <role>` | Overrides `auth.user.role` for the check; memberships are unchanged |
 | `--trigger <door>` | `http` (default) \| `webhook` \| `cron` \| `manual` \| `context` \| `history` \| `db3` \| `function:<key>` \| `tool`\|`tool:<name>` |
 | `--runtime <runtime>` | `request` \| `task`; defaults to the door's own |
 | `--input <json>` | Default `{}`; `@fixture` aliases resolve inside it |
 | `--json` | Machine-readable output |
 
-`--trigger manual` needs `--user` (the admin who'd start the run) and defaults `--role` to `admin`; `--trigger function:<key>` needs the parent function's key; a bare `--trigger tool` defaults the tool name to the function's own key. Exit codes: `0` allow, `1` deny (`authorize-error` — a throw, timeout, or bad return value — included), `2` no check ran (a refusal, or a version with no `authorize`).
+`--trigger manual` needs `--user` (the admin who'd start the run) and reads `auth.user.role` as `admin`; `--trigger function:<key>` needs the parent function's key; a bare `--trigger tool` defaults the tool name to the function's own key. Exit codes: `0` allow, `1` deny (`authorize-error` — a throw, timeout, or bad return value — included), `2` no check ran (a refusal, or a version with no `authorize`).
 
 **Case files**: `functions/<key>.auth.json`, a JSON array of `{ name, user?, role?, trigger?, runtime?, input?, expect: "allow"|"deny", code?: "FORBIDDEN"|"NOT_FOUND"|"INVALID" }` (`name` required and unique; `code` only with `"expect": "deny"`). `--cases`/`--cases --all` print a table (`CASE EXPECT GOT CODE MS READS RESULT`, `FUNCTION` added for `--all`) and a `N passed, M failed` line, and exit non-zero on a failure. Not a push gate — wire it into your own CI step.
 
@@ -290,7 +296,7 @@ Resource rules add context of their own. See the feature guide for its variables
 
 Groups and collections have no rules of their own: every group and collection has the same fixed, platform-enforced roles — see [Users and Groups](AGENT_GUIDE_TO_PRIMITIVE_USERS_AND_GROUPS.md#group-roles); collections: owner, manager, editor, contributor, viewer. A rule the roles don't express goes in a server function's `authorize` (`requireMember`, `requireCollectionRole`, above).
 
-A function’s gate also authorizes its use of prompts, integrations and named locks, which carry no rule of their own; integrations require the declared capability. Admin routes use app roles rather than CEL.
+A function’s gate also authorizes its use of prompts, integrations and named locks, which carry no rule of their own; integrations require the declared capability. Admin routes are for console admins, not CEL.
 
 [Secrets and config variables](AGENT_GUIDE_TO_PRIMITIVE_APP_SECRETS.md) must be declared before a rule can read them.
 
@@ -301,26 +307,26 @@ A function's `authorize` method decides who may run its code. The platform's own
 - A **blob bucket** has one of four presets (`public`, `authenticated`, `admin-only`, `personal-uploads`) — see [Blob Buckets](AGENT_GUIDE_TO_PRIMITIVE_BLOB_BUCKETS.md). For access a preset can't express, make the bucket `admin-only` and return signed URLs from a function.
 - Every **group and collection** has the same fixed, platform-enforced roles (groups: owner, manager, member; collections: owner, manager, editor, contributor, viewer — see [Users and Groups](AGENT_GUIDE_TO_PRIMITIVE_USERS_AND_GROUPS.md#group-roles)), and `config push` refuses a `group-type-configs/` or `collection-type-configs/` file.
 
-Put a rule those models don't express in a server function whose `authorize` uses `requireMember` or `requireCollectionRole` (above). App owners/admins bypass presets and roles.
+Put a rule those models don't express in a server function whose `authorize` uses `requireMember` or `requireCollectionRole` (above). A console admin bypasses presets and roles.
 
 ### Rule sets {{ status: area:rule-sets | replaced-by: a function's authorize method, group and collection roles, and bucket presets }}
 
-No rule set is evaluated: a stored rule set decides no access anywhere. The rule-set routes, the clients' `ruleSets` wrappers, `POST cel/validate` and `primitive rule-sets` remain only to list and delete what an app stored; never write a rule set to gate anything. Creating, updating or testing an `analytics` rule set is refused `ANALYTICS_RULE_SET_RETIRED`; the analytics reads are for app admins and owners. A config tree carries no rule sets: `config pull` writes none and notes how many the app stores, and `config push` refuses any file under `rule-sets/`, naming each one, before it writes anything. To remove stored rule sets, delete the `rule-sets/` files, run `primitive config pull`, then `primitive config push --prune`; or call `DELETE rule-sets/{ruleSetId}`.
+No rule set is evaluated: a stored rule set decides no access anywhere. The rule-set routes, the clients' `ruleSets` wrappers, `POST cel/validate` and `primitive rule-sets` remain only to list and delete what an app stored; never write a rule set to gate anything. Creating, updating or testing an `analytics` rule set is refused `ANALYTICS_RULE_SET_RETIRED`; the analytics reads are for console admins. A config tree carries no rule sets: `config pull` writes none and notes how many the app stores, and `config push` refuses any file under `rule-sets/`, naming each one, before it writes anything. To remove stored rule sets, delete the `rule-sets/` files, run `primitive config pull`, then `primitive config push --prune`; or call `DELETE rule-sets/{ruleSetId}`.
 
 ## Testing and debugging
 
 ```bash
-primitive functions invoke <key> --user <user-id>           # exercise a function's authorize as that app user
+primitive functions invoke <key> --user <userId|email>      # exercise a function's authorize as that app user
 ```
 
-For end-to-end checks, sign in as `+primitivetest` derived users with different roles/memberships and invoke the function. Owners and admins bypass bucket presets and group and collection roles — so a gated or entitlement-gated state reads as open to them even when the gate is correct, and `primitive functions invoke` without `--user` runs as your own admin app user. Test that a gate actually denies as a plain `member`. An `authorize` method has no such bypass — invoking it as an admin exercises it exactly as any other caller would.
+For end-to-end checks, invoke the function with `--user` set to test users with different group memberships — every `--user` invocation is a plain member, and bucket presets and group and collection roles are never bypassed by an app user's role, since there is none to bypass. `--as system` does not exercise an `allowCallers`-wrapped `authorize` the way a real caller does: `allowCallers` answers a manual run from its own `manual` rule and never reaches the `users` rule, so a `requireMember` or other `users` check inside it is never evaluated against a `--as system` run. When `requireMember(...)` is the whole `authorize`, not wrapped in `allowCallers`, it does run against `--as system` and denies it — the system identity belongs to no group. Test a `users` rule with `--user`, not `--as system`.
 
 ## Gotchas
 
 - **Resolve provider IDs from the caller.** Read a trusted user-to-provider mapping using `ctx.user`; accepting a client’s provider ID could expose another account.
 - **Recompute, don't trust, the value a write finalizes on.** A function that completes a purchase, a booking or any other priced or limited action reads the price, availability or quota from the database at the moment it runs — never from what the caller sent back, and never from a cached answer, which can be up to `cacheSeconds` old (see [Server Functions — Callers who are not signed in](AGENT_GUIDE_TO_PRIMITIVE_SERVER_FUNCTIONS.md#callers-who-are-not-signed-in)).
 - **Declare optional variables.** An undeclared or dynamic reference (`vars.?KEY`) is refused at save; guard an optional variable with `'KEY' in vars`.
-- **`authorize` gives owners and admins no bypass.** Admit them with an explicit check (`requireRole("admin")` or `if (auth.hasRole("admin")) return allow();`).
+- **`authorize` gives no role an implicit bypass.** Admit a group of your own with an explicit check (`requireMember(() => <group id>)` or `if (await auth.isMemberOf(<group id>)) return allow();`).
 - **A module-scope `assertRuntime` hides behind a uniform deny.** `authorize` shares the handler's module scope: a task-only function's module-scope `assertRuntime("task")` throwing while `authorize` loads settles as an `authorize-error` (uniform `403`). Call it the runtime it expects.
 - **Agent calls answer their own way.** An agent-call deny is `AGENT_TOOL_ACCESS_DENIED`; on context/history it fails the turn.
 - **Deep in a chain, `ctx.user` is still the root.** Inside a nested start, `ctx.user` names the member who started the chain's first function, never whoever called the function directly above you. Scope by what this function's own `authorize` resolved into `ctx.auth`, not by re-trusting `ctx.user` at each level.
@@ -372,6 +378,6 @@ authorize: allowCallers({ webhook: true }),   // no member may invoke it; only t
 
 What stops a forged call is the webhook's signature verification — a delivery that fails it never runs the function — and an `authorize` that admits only the `webhook` door, so nobody can invoke the handler over HTTP. See the [Server Functions guide](AGENT_GUIDE_TO_PRIMITIVE_SERVER_FUNCTIONS.md#triggers).
 
-**3. Provider ids live in a store only functions write.** Map the provider's `customer_id` to the user in a database the webhook function writes, and read it back inside a function by `ctx.user`, so a caller only ever reaches their own row. Never accept a client-supplied `customer_id`, and the same for any internal id a function would otherwise take from its input (see External identifiers, above).
+**3. Provider ids live in a store only functions write.** Map the provider's `customer_id` to the user in a database the webhook function writes, and read it back inside a function by `ctx.user`, so a caller only ever reaches their own row. Never accept a client-supplied `customer_id`, and the same for any internal id a function would otherwise take from its input (see [Gotchas](#gotchas)).
 
 **4. Checkout and customer-portal functions return provider URLs.** Resolve the signed-in user’s provider ID, call the integration, and return the URL. These functions do not grant membership; the verified webhook does.

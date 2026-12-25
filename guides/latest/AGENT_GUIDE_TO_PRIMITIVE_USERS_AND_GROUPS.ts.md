@@ -71,7 +71,7 @@ Use the platform user as the source of truth for identity. Store app-specific fi
 | `email` | string | Unique email address |
 | `name` | string | Display name |
 | `avatarUrl` | string \| undefined | Profile picture URL |
-| `appRole` | string | Role in the current app: `"owner"`, `"admin"`, or `"member"` |
+| `appRole` | string | Always `"member"` — app users have no app roles |
 | `appId` | string | The app the user belongs to |
 | `addedAt` | string \| undefined | When the user joined the app |
 
@@ -177,9 +177,10 @@ primitive users list --test-users exclude
 
 # Block a user from signing in to this app, and restore them. Disabling signs
 # them out of this app (sessions deleted, API tokens revoked, open connections
-# dropped) and is reversible: memberships and ownership are untouched, and
-# after `enable` they sign in again and their group access resumes. The app's
-# only owner cannot be disabled.
+# dropped, the task runs they started terminated), and every later sign-in is
+# refused with AUTH_USER_DISABLED. It is reversible: memberships and ownership
+# are untouched, and after `enable` they sign in again and their group access
+# resumes.
 primitive users disable <user-id> [-y]
 primitive users enable <user-id>
 
@@ -190,14 +191,16 @@ primitive users create user@example.com --name "Ada Lovelace" --avatar-url https
 primitive users set-profile <user-id> [--name <name>] [--avatar-url <url> | --clear-avatar]
 ```
 
-An app owner or admin sets the same profile over REST with `PATCH /app/{appId}/api/users/{userId}/profile` and a body of `{ name?, avatarUrl? }` (`avatarUrl` is an `http:` or `https:` URL; `null` clears it); a server function calls `ctx.api.users.setProfile({ userId, body: { name } })`. An invalid value answers 400 with code `INVALID_PROFILE`.
+A console admin sets the same profile over REST with `PATCH /app/{appId}/api/users/{userId}/profile` and a body of `{ name?, avatarUrl? }` (`avatarUrl` is an `http:` or `https:` URL; `null` clears it); a server function calls `ctx.api.users.setProfile({ userId, body: { name } })`. An invalid value answers 400 with code `INVALID_PROFILE`.
+
+A console admin disables and enables a user over REST with `PUT /admin/api/apps/{appId}/users/{userId}/disable` and `PUT /admin/api/apps/{appId}/users/{userId}/enable`. The disable is per app: the user's account and their access to other apps are unchanged.
 
 `--search` only matches an id, an email or a name substring (both `list` and `lookup`/`getBasic` read the live user records, so they never lag). For a records-style filter, sort, count or aggregate over the app's users — on `role`, `status`, `addedAt`, or a [declared property](AGENT_GUIDE_TO_PRIMITIVE_USER_PROPERTIES.md) (`properties.<name>`) — use `primitive users query`, `count` and `aggregate` (beta) instead:
 
 ```bash
-primitive users query --filter '{"role":"admin"}' --sort '{"addedAt":-1}' --limit 50
+primitive users query --filter '{"status":"disabled"}' --sort '{"addedAt":-1}' --limit 50
 primitive users count --filter '{"status":"disabled"}'
-primitive users aggregate --op count --group-by role
+primitive users aggregate --op count --group-by status
 ```
 
 These three read a per-app user index that follows a write within seconds, not the live user records, so a user just created, changed or deleted may take a moment to appear. `--filter`/`--sort` take the same grammar as a `db3` records query. `query --json`'s `meta.scans` names a field whose filter or sort scanned every row instead of using an index (unindexed base fields are `avatarUrl` and `disabledAt`; a property only if not declared `indexed`). `primitive users index status|rebuild|reconcile|limits` (also beta) inspects and operates that index: generation, shards with bounds and counts, the apply queue, last apply/reconcile slice (with its repair counts: `stamped`, `reprojected`, `deleted`, `applied`, `misplaced`, and the per-user claim check's `swept`/`claimed`/`claimConflicts`), the revalidation state (`oldestVerifiedAt`, `replicaCursor`, `sourceCursor`, `lastSlice`, `recentlyRead`, and `lanes` for an app past about 1.1 million members, which is revalidated one shard at a time), and shard limits.
@@ -213,14 +216,13 @@ Authorization: Bearer <token>
 
 It returns `{ items, nextCursor }`, where each row is `{ userId, email, name, avatarUrl, role, addedAt }` filtered to members of the current app.
 
-### App roles
+### App roles are removed
 
-Every user has one of three built-in roles: `"owner"`, `"admin"`, or `"member"` (default). **Prefer groups over app roles** for application-level role modeling — groups are multi-tenant by context (a user can be `editor` in one project, `viewer` in another) while app roles are global per-app.
+App users have no app roles: every app user is a member, and `appRole` always reads `"member"`, whatever is stored. Access comes from direct permissions and group memberships, never from a role.
 
-Behavior:
-- **`owner`** and **`admin`** users **bypass the roles** of every group and collection, and can read and write every database in the app. Do not try to restrict them with roles.
-- **`member`** is the default — access is determined by direct permissions and group memberships.
-- In CEL rule contexts the field is `user.role` (NOT `user.appRole`). See the [Access Control guide's identity context](AGENT_GUIDE_TO_PRIMITIVE_ACCESS_CONTROL.md#identity-context).
+Model any access an app user needs beyond an ordinary member's with a group of its own (above): gate functions with `requireMember(() => <group id>)`, and check `isMemberOf()`/`hasGroupRole()` in a CEL rule or `authorize`. Nobody can promote or demote an app user — `PUT apps/:appId/users/:userId/role` refuses every caller and writes nothing. Operator work on app users — listing, disabling and removing them — belongs to a console admin (a console credential). Console admins themselves are managed with `users admins` on the CLI, not with an app user's role. `ctx.api.users.setRole` and a route that sets a role answer `400 APP_ROLES_REMOVED`; a route that takes a role refuses `"admin"`/`"owner"` while still accepting `"member"` or none.
+
+In CEL rule contexts the field is `user.role` (NOT `user.appRole`), and it is always `"member"` too. See the [Access Control guide's identity context](AGENT_GUIDE_TO_PRIMITIVE_ACCESS_CONTROL.md#identity-context).
 
 ## Current User: `client.me`
 
@@ -421,9 +423,9 @@ The email form is the right call when you don't know — and don't want to branc
 
 Use this to render the "pending members" section of a group sharing UI.
 
-Pending invitations are visible to whoever can list members — the owner and managers always, other members when `settings.memberList` is `"members"` (the default) — plus app admins and owners.
+Pending invitations are visible to whoever can list members — the owner and managers always, other members when `settings.memberList` is `"members"` (the default) — plus console admins.
 
-Cancel one with`client.groups.revokePendingInvitation(groupId, entry.invitationId)`: it removes the invitation's pending add to this group only. Cancellation requires app-admin authority, being the one who created the invitation, or the owner/manager role on the group.
+Cancel one with`client.groups.revokePendingInvitation(groupId, entry.invitationId)`: it removes the invitation's pending add to this group only. Cancellation requires console-admin authority, being the one who created the invitation, or the owner/manager role on the group.
 
 From the CLI (a scoped login needs `write` to revoke):
 
@@ -463,13 +465,13 @@ The owner is the user named by `custodian`, or nobody while `custodian` is `"app
 
 ## Groups and databases
 
-Share a synced database with a group, and every member gets the permission; access follows membership as members join and leave. The grant call is shown in [Share a database with a group](#share-a-database-with-a-group) above (permission is `"reader"` or `"read-write"` — NOT `"write"` or `"view"`). A server function grants the same way with `ctx.api.db3.grantGroupPermission({ db3Id, body: { groupId, permission } })`. `primitive groups db3 <group-id>` lists the databases shared with a group, newest grant first, each with the group's level, a page at a time (`--limit`, `--cursor`).
+Share a synced database with a group, and every member gets the permission; access follows membership as members join and leave. The grant call is shown in [Share a database with a group](#share-a-database-with-a-group) above (permission is `"reader"` or `"read-write"` — NOT `"write"` or `"view"`). A server function grants the same way with `ctx.api.db3.grantGroupPermission({ db3Id, body: { groupId, permission } })`. `primitive groups db3 <group-id>` lists the databases granted to a group directly, newest grant first, each with the group's level, a page at a time (`--limit`, `--cursor`); databases the group reaches through a collection are listed through the collection (`collections.listDb3`).
 
 **Permission resolution:** A user's effective permission on a database is the **highest** across their direct grant and all their groups' grants. If a user has `reader` directly but their team has `read-write`, they get `read-write`.
 
 A sync-off database can't be shared, with a group or anyone: members reach its records through **server functions**, so group membership gates the data in two places — see the [Databases guide](AGENT_GUIDE_TO_PRIMITIVE_DATABASES.md#sync-off):
 
-- **The function's `authorize`** — checks the caller's identity with helpers (`requireRole`, `requireMember`) or the `auth` context directly (`auth.hasRole`, `auth.isMemberOf`, `auth.memberGroups`, `auth.hasGroupRole` — the shared identity context, documented in the [Access Control guide](AGENT_GUIDE_TO_PRIMITIVE_ACCESS_CONTROL.md#identity-context)). `authorize` also sees the function's input, so a group that depends on it can be checked here directly — and gives owners and admins no implicit bypass.
+- **The function's `authorize`** — checks the caller's identity with a helper (`requireMember`; `requireRole` is deprecated, since an app user's role is always `"member"`) or the `auth` context directly (`auth.isMemberOf`, `auth.memberGroups`, `auth.hasGroupRole`; `auth.hasRole` is deprecated too — the shared identity context, documented in the [Access Control guide](AGENT_GUIDE_TO_PRIMITIVE_ACCESS_CONTROL.md#identity-context)). `authorize` also sees the function's input, so a group that depends on it can be checked here directly — and gives an app's admins no implicit bypass.
 - **The function's code** — for a check `authorize`'s helpers don't express, read the caller's memberships in the handler and refuse before touching the records.
 
 **Authorize patterns:**
@@ -507,11 +509,12 @@ export default defineFunction({
 **Don't do this — common CEL footguns**, in a database metadata category's `readRule` or `writeRule`:
 
 ```
-// BAD — `user.appRole` does not exist in CEL. Use `user.role` or hasRole().
+// BAD — `user.appRole` does not exist in CEL, and an app user's role is
+// always "member" anyway (hasRole()/requireRole() are deprecated).
 "readRule": "user.appRole == 'admin'"
 
-// GOOD — checks the caller's app role.
-"readRule": "hasRole('admin')"
+// GOOD — checks membership in a group instead.
+"readRule": "isMemberOf('01JD7E8V3K9Q2N6R4T5W0X1Y2Z')"
 
 // BAD — isMemberOf returns bool, not the group. `==` is meaningless.
 "readRule": "isMemberOf('01JD7E8V3K9Q2N6R4T5W0X1Y2Z') == '01JD7E8V3K9Q2N6R4T5W0X1Y2Z'"
@@ -635,7 +638,7 @@ A function can check any level: a fixed one in its `authorize` (`requireMember((
 - Do not duplicate platform identity fields in an app model.
 - Check `addMember.status`: an email may create a pending invitation rather than an immediate membership.
 - `primitive groups members add <group-id> <email>` adds an existing app user only and creates no pending add: an email with no app user is refused. Use `addMember` with `email` to add someone who hasn't signed up.
-- App owners and admins bypass CEL rules, such as metadata rules. A function's `authorize` gives them no such pass. Test denials as a regular member.
+- A console admin bypasses CEL rules, such as metadata rules; no app user does. A function's `authorize` gives an app's admins no such pass. Test denials as a regular member.
 
 ## Error handling
 
@@ -646,4 +649,4 @@ A function can check any level: a fixed one in its `authorize` (`requireMember((
 | 400 `GROUP_ID_NOT_ACCEPTED` on `groups.create` | The body sent `groupId` | Omit it; read `groupId` from the response. |
 | 403 `FUNCTION_ROUTE_FUNCTION_ONLY` on `groups.create` | A client session called it | Create from a server function (`ctx.api.groups.create`) or the admin API / CLI instead. |
 | CEL `isMemberOf` returns false unexpectedly | Wrong `groupId`, user not yet added (deferred), or membership cache stale | Verify with `listUserMemberships(userId)`; remember email-based adds defer until sign-up. |
-| Can't restrict admin/owner access via rules | By design — app owner/admin bypass all rule evaluation | Use group memberships and roles for fine-grained access; don't try to gate admins. |
+| Can't restrict a console admin's access via rules | By design — a console admin bypasses all rule evaluation | Use group memberships and roles for fine-grained access; don't try to gate a console admin. |

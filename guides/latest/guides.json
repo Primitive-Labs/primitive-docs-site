@@ -18,7 +18,7 @@
     }
   },
   "builtAgainst": {
-    "stampedAt": "2026-12-10",
+    "stampedAt": "2026-12-23",
     "channel": "alpha",
     "packages": {
       "js-bao-wss-client": "3.5.1",
@@ -441,7 +441,6 @@
         "notification",
         "in-app inbox",
         "push channel",
-        "client.notifications.send",
         "client.notifications.list",
         "registerDevice",
         "tokenSuffix",
@@ -733,7 +732,7 @@
         "Approving or denying a client tool call",
         "Sending a message and reading a live session view",
         "Recording an event the agent reads on its next turn",
-        "Listing or deleting agent sessions as an app owner or admin"
+        "Listing or deleting agent sessions as a console admin"
       ],
       "concepts": [
         "kind = \"agent\"",
@@ -1304,14 +1303,14 @@
     {
       "topic": "deploying",
       "file": "AGENT_GUIDE_TO_PRIMITIVE_DEPLOYING.ts.md",
-      "description": "Ship to production — web deploys (cf-deploy) and iOS distribution (TestFlight, App Store)",
+      "description": "Ship to production — the web build on any host, and iOS distribution (TestFlight, App Store)",
       "keywords": [
         "deploy",
         "deploying",
         "production",
         "ship",
         "release",
-        "cf-deploy",
+        "deploy-examples",
         "wrangler",
         "environments",
         "ios",

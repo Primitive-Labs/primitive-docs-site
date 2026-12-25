@@ -114,7 +114,7 @@ Both calls are one request each, are never answered from the device or queued of
 
 ## Overview
 
-Anyone who can read the database can list and download its blobs; anyone who can write it can upload or delete them. A database with sync turned off is read and written only by app admins and server functions, and the same holds for its blobs. Uploaded files queue when offline and downloaded files can be cached locally.
+Anyone who can read the database can list and download its blobs; anyone who can write it can upload or delete them. A database with sync turned off is read and written only by console admins and server functions, and the same holds for its blobs. Uploaded files queue when offline and downloaded files can be cached locally.
 
 ## Uploading
 
@@ -126,7 +126,7 @@ Uploading more than 100 MB to a database blob returns `413`.
 
 ### Idempotent re-upload
 
-Uploading the same `blobId` twice with **identical** `sha256` and `size` returns 200 with `bytesTransferred: 0` — the server keeps the existing object, so retries from a flaky network are free. Uploading the same `blobId` with **different** bytes (different sha256 or size) returns 409; pick a new `blobId` instead of overwriting. This dedup behavior is what makes retry-with-backoff upload loops safe.
+A retry sends the upload's `blobId` again. With **identical** `sha256` and `size` the server returns 200 with `bytesTransferred: 0` and keeps the existing object, so retries from a flaky network are free and retry-with-backoff loops are safe. **Different** bytes (different sha256 or size) under a stored `blobId` return 409. Where the caller chooses the id (a bucket upload, an upload slot, a function's `ctx.api.db3.blobs.uploadFile`), pick a new `blobId` instead of overwriting.
 
 ---
 
@@ -204,7 +204,7 @@ For a blob read once (a full-size original the app scales down), pass `retainLoc
   let original = try await blobs.read(blobId: blobId, retainLocal: false)
 ```
 
-`evict` removes the device's copies of the named blobs. It sends no request, works offline, leaves the blobs on the server, and answers `evicted`: how many of the ids had a copy removed (an id named twice counts once). It is on database and bucket blob contexts. On a document blob context, `evict` and `retainLocal` are deprecated with the documents family: use a database.
+`evict` removes the device's copies of the named blobs. It sends no request, works offline, leaves the blobs on the server, and answers `evicted`: how many of the ids had a copy removed (an id named twice counts once). It is on database and bucket blob contexts.
 
 ```swift
   let blobs = client.db3.blobs(db3Id)
@@ -266,7 +266,7 @@ The upload queue is keyed by user identity, retries with exponential backoff (2s
 
 An upload whose request fails for a retryable reason (no connection, a timeout, a `5xx`) is queued the same way and answers `bytesTransferred: 0`; a refusal such as a `403` throws and queues nothing.
 
-A `409` is a refusal too: other bytes are already stored under the id. The first attempt throws `HttpError` 409, and a queued attempt answered 409 is dropped with one `blobs:upload-failed` event, `willRetry: false`. Upload the bytes under a new `blobId`.
+A `409` is a refusal too: other bytes are already stored under the id. The first attempt throws `HttpError` 409, and a queued attempt answered 409 is dropped with one `blobs:upload-failed` event, `willRetry: false`. Upload the bytes again (the client mints a new `blobId`), or `read` the stored blob.
 
 The queue is kept in the client's SQLite database, so it survives a restart with `storageConfig: .sqlite(...)` (the default); with `.memory` it lasts only as long as the client. Restored uploads are listed once `waitForStorageReady()` returns.
 
@@ -426,7 +426,7 @@ const { items, expiresAt } = await ctx.api.db3.blobs.getSignedUrls({
 | `body.disposition` | optional: `attachment` always downloads; `inline` renders only `image/*` other than SVG, `audio/*` and `video/*`; absent, those render and the rest download |
 | `userId` | optional: judge the call by this member's read access alone |
 
-It answers `{ items: [{ blobId, url, token }], missing, expiresAt, expiresInSeconds }`; every id that is not an uploaded blob of the database gets no URL and is listed in `missing`. Whoever can download the database's blobs can mint: an app owner or admin, a member who can read the database, a server function. A loaded URL answers the stored `Content-Type`, the minted disposition, `Range` (`206`, `416` past the end), and `Cache-Control: private, max-age=<seconds until expiry>`. A stored type that is not exactly one media type always downloads.
+It answers `{ items: [{ blobId, url, token }], missing, expiresAt, expiresInSeconds }`; every id that is not an uploaded blob of the database gets no URL and is listed in `missing`. Whoever can download the database's blobs can mint: a console admin, a member who can read the database, a server function. A loaded URL answers the stored `Content-Type`, the minted disposition, `Range` (`206`, `416` past the end), and `Cache-Control: private, max-age=<seconds until expiry>`. A stored type that is not exactly one media type always downloads.
 
 `ctx.api.db3.blobs.getMetadataBatch({ db3Id, body: { blobIds } })` reads up to 100 blobs' metadata in one request and answers `{ items, missing }`: the `get` answer of each blob found, in order, and every other id.
 

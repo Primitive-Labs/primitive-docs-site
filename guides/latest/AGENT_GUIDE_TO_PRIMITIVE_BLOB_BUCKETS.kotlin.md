@@ -4,6 +4,7 @@ Guidelines for AI agents implementing bucket storage in Primitive apps. **Blob b
 
 ## Bucket operations
 
+Blob calls go through the bucket object, `client.blobBuckets.blobs(bucketIdOrKey)`, a `BucketBlobs` with the calls of a database's `client.db3.blobs(db3Id)`: `upload` (queued while offline), `list`, `get`, `read`, `readText` and `readJson` (local copy first), `prefetch`, `evict`, `delete`, `deleteBatch`, `getMetadataBatch`, `getSignedUrls`, `downloadUrl`, `downloadRequest`, `uploads()` and the pause/resume controls. The bucket reads `listBuckets` and `getBucket` stay on `client.blobBuckets`. An upload takes `BucketBlobUploadOptions` (`filename`, `contentType`, `tags`, `blobId`, `retainLocal`) — there is no arbitrary `metadata` field.
 
 ### Upload
 
@@ -24,6 +25,9 @@ A blob's id is a ULID: the client mints one, or pass `blobId` to choose it. The 
 
 The filename, content type, uploader and tags are stored as object metadata, at most 2,048 bytes (UTF-8) together; an upload over that is refused with `400` `BLOB_METADATA_TOO_LARGE` and stores nothing, with `details.field` naming `tags` (or `filename` when it has none). A signed upload URL is held to the same limit.
 
+An upload made offline, or one that cannot reach the server, is stored and queued and answers `bytesTransferred == 0`; the queue is sent once the client is online, by this client or the next one over the same storage. A refusal throws `HttpError` and queues nothing; `JsBaoError` `UNAVAILABLE` means the device could not store the upload.
+
+A `blobId` you name that is not a ULID throws `JsBaoError` `INVALID_ARGUMENT`. While an upload of the id is queued here, the same upload answers the queued result again; another target, other bytes or another user throw `INVALID_ARGUMENT`.
 
 ### Read
 
@@ -34,6 +38,7 @@ The filename, content type, uploader and tags are stored as object metadata, at 
     val bytes = blobs.read(blobId)
 ```
 
+`read(blobId)` serves the copy on the device first; with none, while offline, it throws `JsBaoError` `OFFLINE`. `readText` answers UTF-8 text and `readJson` decodes JSON. See [Local copies](#local-copies).
 
 To read a blob without keeping a copy, pass `retainLocal: false` to `read`; to remove copies already on the device, call `evict` with the blob ids (no request, works offline, answers `evicted`). Both work as on a database's blobs; see "Read without keeping a copy, and evict copies" in the [Blobs guide](AGENT_GUIDE_TO_PRIMITIVE_BLOBS.md). A blob whose upload is queued keeps its copy.
 
@@ -60,10 +65,11 @@ A download, direct or signed, is `inline` only for `image/*` other than SVG, `au
     // batchResult: deleted, blobIds, bucketId
 ```
 
+`delete(blobId)` removes one blob. `deleteBatch(blobIds)` removes up to 500 blobs and returns `BatchBlobDeleteResult` (`deleted`, `blobIds`, `bucketId`); an empty list does nothing. The batch checks every ID before deleting anything. Once the server accepts either, an upload of the id queued for this bucket is cancelled and the local copy goes; a refused delete changes nothing on the device.
 
 **Gotcha when retrying deletion:** a missing blob still undergoes the preset's access check with `record.blobCreatedBy == null`. Under `personal-uploads`, whose fixed `delete` access is uploader-only (`record.blobCreatedBy == user.userId`), that compares `null` to the caller's id and refuses — so a member retrying a delete that already succeeded gets refused rather than a no-op. There's no rule to loosen for it; a function (acting on the app's own authority, bypassing the preset) is the way to make such a retry succeed.
 
-From the CLI, `primitive blob-buckets head <bucket-id-or-key> <blob-id>` prints one blob's metadata (size, content type, sha256, tags, uploader, `createdAt`) without downloading the bytes — the `getMetadata` call as a command; add `--json` for the raw `BlobInfo`. `primitive blob-buckets metadata <bucket-id-or-key> <blob-id...>` prints up to 100 at once and the ids not found, and `list-blobs --signed-urls` prints each listed blob's signed URL. `primitive blob-buckets delete-blob <bucket-id-or-key> <blob-id...>` deletes one or many — multiple ids go through the batch endpoint as one all-or-nothing call, and `--batch` forces the batch endpoint even for a single id.
+From the CLI, `primitive blob-buckets head <bucket-id-or-key> <blob-id>` prints one blob's metadata (size, content type, sha256, tags, uploader, `createdAt`) without downloading the bytes — the `getMetadata` call as a command; add `--json` for the raw `BlobInfo`. `primitive blob-buckets metadata <bucket-id-or-key> <blob-id...>` prints up to 100 at once and the ids not found, and `list-blobs --signed-urls` prints each listed blob's signed URL. `primitive blob-buckets delete-blob <bucket-id-or-key> <blob-id...>` deletes one or many — multiple ids go through the batch endpoint as one all-or-nothing call, and `--batch` forces the batch endpoint even for a single id. A bucket blob's signed URL needs `data:read` from an admin login, for one blob (`blob-buckets signed-url`) or the batch `getSignedUrls`.
 
 ### Metadata batch
 
@@ -93,19 +99,14 @@ From the CLI, `primitive blob-buckets head <bucket-id-or-key> <blob-id>` prints 
 
 Both calls are one request each, are never answered from the device or queued offline, and keep nothing on the device.
 
-### Bucket admin (create / list / get / delete)
+### List and get buckets
 
-Admin/owner only. Deleting a bucket cascades to every blob inside it.
+`listBuckets` and `getBucket` read a bucket's settings. Buckets are created and changed from config (`primitive config push`, see **Bucket configuration**); to delete one, remove its TOML and run `primitive config push --prune`. A server function can also call `ctx.api.blobBuckets.createBucket`, `updateBucket` and `deleteBucket`. Deleting a bucket cascades to every blob inside it.
 
 ```kotlin
-    client.blobBuckets.createBucket(
-        CreateBlobBucketParams(bucketKey = "uploads", name = "User uploads", ttlTier = BlobBucketTtlTier.TWENTY_EIGHT_DAYS, preset = BlobBucketPreset.AUTHENTICATED),
-    )
-
     val buckets = client.blobBuckets.listBuckets()
     val bucket = client.blobBuckets.getBucket("uploads")
-
-    client.blobBuckets.deleteBucket("uploads") // cascades to all blobs
+    println("${bucket.preset} ${bucket.ttlTier}")
 ```
 
 ## Overview
@@ -114,7 +115,7 @@ Buckets hold files independently of databases. Configure an access preset and a 
 
 ## Bucket configuration
 
-A bucket has a `ttlTier` and a `preset`. Configure via TOML sync (preferred), the CLI, or `createBucket` (see **Bucket admin** above).
+A bucket has a `ttlTier` and a `preset`. Declare it in TOML and apply it with `primitive config push`.
 
 ```toml
 # primitive/dev/blob-buckets/avatars.toml
@@ -126,7 +127,7 @@ ttlTier = "permanent"                       # 1d | 3d | 14d | 28d | 180d | 365d 
 preset = "authenticated"                    # public | authenticated | admin-only | personal-uploads
 ```
 
-The TOML root table is `[bucket]` (not `[blobBucket]`). The CLI's `primitive config` reads from `primitive/<env>/blob-buckets/<key>.toml`. To change the preset later, edit the TOML and `primitive config push` again, or change it at runtime with `updateBucket` (see [Update a bucket's access](#update-a-buckets-access)).
+The TOML root table is `[bucket]` (not `[blobBucket]`). The CLI's `primitive config` reads from `primitive/<env>/blob-buckets/<key>.toml`. To change the preset later, edit the TOML and `primitive config push` again (see [Update a bucket's access](#update-a-buckets-access)).
 
 Scaffold and apply it:
 
@@ -137,13 +138,13 @@ primitive config push --only blob-bucket/avatars  # applies just this bucket
 
 ### Access presets
 
-Presets govern blob ops at the granularity of `read` (download/getMeta), `write` (upload), `list` (enumerate), `delete`, and `share` (mint a signed URL). Admin/owner always bypass.
+Presets govern blob ops at the granularity of `read` (download/getMeta), `write` (upload), `list` (enumerate), `delete`, and `share` (mint a signed URL). A console admin always bypasses.
 
 | Preset             | Member access                                                                 |
 |--------------------|-------------------------------------------------------------------------------|
 | `public`           | Anyone, incl. anonymous, can `read`/`list`; no member `write`/`delete`/`share` |
 | `authenticated`    | Any signed-in member: `read`/`write`/`list`/`delete`/`share` (`!isAnonymous()`) |
-| `admin-only`       | Admin/owner only (every member op denied)                                      |
+| `admin-only`       | Console admin only (every member op denied)                                    |
 | `personal-uploads` | Any member `write`s; each member `read`/`delete`/`share`s only blobs where `record.blobCreatedBy == user.userId`; `list` is admin-only |
 
 `public` is the only preset that serves **anonymous reads** — an unauthenticated request can `read`/`list` it directly (no signed URL needed).
@@ -172,23 +173,27 @@ export default defineFunction({
 The client invokes the function and offers the URLs it returns as download links:
 
 ```kotlin
-    val result = client.functions.invoke<ReportRequest, ReportUrls>("report-urls", ReportRequest(teamId, blobIds))
+    val result = client.functions.invoke(
+        "report-urls",
+        buildJsonObject {
+            put("teamId", teamId)
+            putJsonArray("blobIds") { blobIds.forEach { add(it) } }
+        },
+    )
 
-    // Each URL downloads its report with no session until it expires.
-    val links = if (result.status == "completed") (result.output?.urls ?: emptyList()).map { it.blobId to it.url } else emptyList()
+    // The function answers { urls: [{ blobId, url }], missing }. Each URL
+    // downloads its report with no session until it expires.
+    val urls = (result.output?.jsonObject?.get("urls") as? JsonArray) ?: JsonArray(emptyList())
+    val links = if (result.status == "completed") {
+        urls.map { it.jsonObject.getValue("blobId").jsonPrimitive.content to it.jsonObject.getValue("url").jsonPrimitive.content }
+    } else {
+        emptyList()
+    }
 ```
 
 ### Update a bucket's access
 
-Change a bucket's access at runtime without recreating it (admin/owner only) with `updateBucket` and a new `preset`.
-
-```kotlin
-    // Switch the bucket to a different preset.
-    val bucket = client.blobBuckets.updateBucket("uploads", UpdateBlobBucketParams(preset = BlobBucketPreset.ADMIN_ONLY))
-    println(bucket.preset) // ADMIN_ONLY
-```
-
-From the CLI, a bucket's settings are TOML: `preset` switches the access, and `name`/`description` are plain fields.
+A bucket's settings are TOML: `preset` switches the access without recreating the bucket, and `name`/`description` are plain fields. A server function can change them at runtime with `ctx.api.blobBuckets.updateBucket`.
 
 ```bash
 primitive config set blob-bucket/avatars bucket.preset=admin-only
@@ -215,10 +220,13 @@ Don't reach for `permanent` for short-lived content — pay only for what you ne
 
 ## Client API
 
+Bucket administration lives at `client.blobBuckets`; a bucket's blobs, signed URLs included, at `client.blobBuckets.blobs(bucketIdOrKey)`, a `BucketBlobs` whose network calls are `suspend` functions. Two `BucketBlobs` of one client for the same bucket string are equal, so building one again on each recomposition is the same object. The core operations (upload, signed URL, read, list, metadata, delete) are shown in **Bucket operations** above; bucket admin in **Bucket admin**.
 
 Notes on the surface:
 
+- **Upload** `tags` is the only extra metadata — there is no arbitrary `metadata` field; `blobId` (a ULID) is optional. `upload(data: ByteArray, BucketBlobUploadOptions(...))` answers `BlobUploadResult` (`blobId`, `numBytes`, `contentType`, `bytesTransferred`). `get(blobId)` answers the stored `BucketBlobInfo`.
 - **Signed URLs** (`getSignedUrls`) take 0 to 100 ids and an expiry of 30 to 86,400 seconds (default 300); a value out of range is refused, never clamped. Result: `{ items: [{ blobId, url, token }], missing, expiresAt (unix seconds), expiresInSeconds }`. A URL opens only the blob it was minted for: once that blob is deleted or replaced under its id, it is refused with `403`.
+- **Read** answers the blob's bytes as a `ByteArray` (`readText` as UTF-8, `readJson` decoded), from the local copy when there is one. `downloadRequest(blobId)` is a `BlobDownloadRequest` (`url`, `headers` with the current token), for an image library.
 - **List** is cursor-paginated; default limit 100, max 1000, and at most 100 with `signedUrls: true`.
 - **Metadata batch** (`getMetadataBatch`) takes 0 to 100 ids and answers `{ items, missing }`.
 
@@ -252,13 +260,44 @@ The signed-URL request endpoint requires `member` permission on the app, so gene
     )
 ```
 
+`BlobImage` (package `dev.primitive.jsbao.ui`) is a composable taking the bucket object, the blob id, `contentDescription`, the other parameters of Compose's `Image`, and an optional `placeholder` shown until the image loads and when it fails. It loads through the bucket object's `read`: the user's auth, the copy already on the device, and a failure (`JsBaoError` `OFFLINE`) when the client is offline with no copy. `rememberBlobImagePhase(blobs, blobId)` answers the load as state, a `BlobImagePhase` (`Empty`, `Success` with `image`, `Failure` with `error`).
 
+
+## Local copies
+
+A bucket object keeps a copy of each blob it uploads or reads, and the upload queue in the client's storage:
+
+```kotlin
+    client.setNetworkMode(NetworkMode.OFFLINE)
+
+    // Stored and queued at once; nothing is sent (bytesTransferred == 0).
+    val queued = avatars.upload(data, BucketBlobUploadOptions(contentType = "image/png"))
+    val pending = avatars.uploads() // this bucket's queued uploads
+
+    // Served from the copy kept by the upload.
+    val bytes = avatars.read(queued.blobId)
+
+    // Back online: the queue drains, and prefetch keeps copies for later.
+    client.setNetworkMode(NetworkMode.ONLINE)
+    avatars.prefetch(blobIds)
+```
+
+- A copy confirmed in the last 30 minutes is served with no request.
+- A `read` refused `403` or `404` removes the blob's local copies and throws `HttpError`.
+- A copy is served only to the user it was kept under.
+- A blob over 10 MB is returned and not kept. `read(blobId, force = true)` always downloads.
+- `uploads()`, `pauseUpload(blobId)`, `resumeUpload(blobId)`, `pauseAll()` and `resumeAll()` cover this bucket's queued uploads of the signed-in user.
 
 ---
 
 ## Choosing a read path
 
 Read and show a bucket's blobs through the bucket object: it keeps a copy on the device, so the blob is there offline and the next read sends no request.
+
+- `read(blobId)` answers the device's copy, else downloads the bytes and keeps them.
+- `BlobImage` shows an image through `read`.
+
+`downloadRequest(blobId)` answers a `BlobDownloadRequest`: the download `url` and the `headers` to send with it (`Authorization` among them when a user is signed in), for another library to send. Use it, not a signed URL, when the app has a session but needs its own loader.
 
 Mint a signed URL only to hand a blob to something that has no session: a reader the preset does not admit, a share or email link, another service, a player that cannot send auth headers. A blob loaded through one is not kept on the device and is not available offline.
 
@@ -279,8 +318,8 @@ const blob = await ctx.api.blobBuckets.uploadFile({ bucketId: "exports", bytes: 
 To let a page upload a file straight to a bucket with no credential, mint a signed upload URL: `ctx.api.blobBuckets.signedUploadUrl({ bucketId, body: { maxBytes, contentType, filename?, tags?, uploader?, expiresInSeconds? } })` answers `{ url, blobId, bucketId, token, tokenId, maxBytes, contentType, filename, expiresAt, expiresInSeconds }`, and `signedUploadUrls` mints up to 100 at once. The client uploads the file with `client.blobBuckets.uploadSigned`, which sends one request with no `Authorization` header and resolves `{ blobId, bucketId, tokenId, filename, contentType, numBytes, createdAt }`; it refuses a database's URL with `INVALID_ARGUMENT` before sending. The URL takes one upload, and stores under `blobId` with no storage usage recorded. A signed upload is never queued: offline it throws `OFFLINE` and the URL stays usable. The rules, limits and refusals are those of a database's signed upload URL (see the blobs guide).
 
 ```kotlin
-    val result = client.functions.invoke<UploadRequest, UploadUrl>("screenshot-upload-url", UploadRequest(filename))
-    val url = result.output?.url ?: return null
+    val result = client.functions.invoke("screenshot-upload-url", buildJsonObject { put("filename", filename) })
+    val url = result.output?.jsonObject?.get("url")?.jsonPrimitive?.content ?: return null
     val uploaded = client.blobBuckets.uploadSigned(url, png)
 ```
 
@@ -316,8 +355,9 @@ fun SharedFilesScreen(client: JsBaoClient) {
 
     LaunchedEffect(Unit) {
         try {
-            val result = client.functions.invoke<Unit, SharedFiles>("shared-file-links", Unit)
-            if (result.status == "completed") files = result.output?.links ?: emptyList()
+            val result = client.functions.invoke("shared-file-links")
+            val output = result.output
+            if (result.status == "completed" && output != null) files = Json.decodeFromJsonElement(SharedFiles.serializer(), output).links
         } catch (error: Exception) {
             files = emptyList()
         }
@@ -339,8 +379,7 @@ A blob a task run reads as input must outlive the run: a retried or replayed ste
 
 - Storing user-uploaded files in a bucket when they belong to one database's data and should be database blobs that follow its access.
 - Leaving a bucket on `permanent` when blobs are only needed briefly. Object storage is billed; pick the shortest tier.
-- Using `public` and then trying to enforce per-user access. `public` bypasses all per-user checks at read time. Use `authenticated` (or `personal-uploads` for owner-scoped blobs) and gate access in your own code before issuing signed URLs.
-- A bucket whose info has `convertedFromRuleSet: true` is served as `admin-only` to members. Choose a preset with `updateBucket` (which clears the mark), and move any finer rule into a function's `authorize`.
+- Using `public` and then trying to enforce per-user access. `public` bypasses all per-user checks at read time, and `authenticated` lets every signed-in member read and sign any blob, so a check in app code enforces nothing. Use `personal-uploads` for uploader-scoped blobs; for any other rule, make the bucket `admin-only` and hand out signed URLs from a server function whose `authorize` decides (see [Access no preset expresses](#access-no-preset-expresses)).
 - Showing a blob in your own app through a signed URL. It skips the device's copy and offline reads; read it through the bucket object instead (see [Choosing a read path](#choosing-a-read-path)).
 - Writing to the underlying object store outside of Primitive. Side-channel objects don't appear in `list()` and won't be cleaned up by bucket deletion.
 - Reusing a database id as a `bucketKey`. Different namespaces; offers no benefit and is confusing.

@@ -111,7 +111,7 @@ const byConstraint = await ctx.users.getBy("org_employeeNo", { orgId: "org-1", e
 | `members` | any user's row | no |
 | `self-write-members` | any user's row | own row only |
 
-Applies to every app-API route that returns a user (`me.get`/`update`, `users.getBasic`, `getProfiles`, `lookup`), app-admin and console-admin tokens included — `client` governs every session caller the same way. A function dispatch always sees every declared property; `client` doesn't apply there.
+Applies to every app-API route that returns a user (`me.get`/`update`, `users.getBasic`, `getProfiles`, `lookup`), console-admin tokens included — `client` governs every session caller the same way. A function dispatch always sees every declared property; `client` doesn't apply there.
 
 {{ example: user-properties/read-properties }}
 
@@ -121,6 +121,12 @@ Writing a field whose `client` isn't `self-write`/`self-write-members` refuses t
 
 {{#lang ts}}
 `primitive functions codegen` writes `ClientUserProperties` (client-readable subset) and `UserProperties` (every field) into `user-properties.generated.ts` for your own client code, with a `UserProperties<Field>Values` (and `ClientUserProperties<Field>Values`) `as const` list for each enum field; cast to these instead of treating `properties` as a bare `Record<string, unknown>`.
+{{/lang}}
+{{#lang swift}}
+`primitive functions codegen --lang swift` writes the structs `UserProperties` (every field) and `ClientUserProperties` (client-readable subset) into `UserProperties.generated.swift` beside the function invokers: every member is optional and an enum field is a nested `String` enum. Decode `properties` into them instead of reading the dictionary by hand.
+{{/lang}}
+{{#lang kotlin}}
+`primitive functions codegen --lang kotlin` writes the classes `UserProperties` (every field) and `ClientUserProperties` (client-readable subset) into `UserProperties.generated.kt`: every property is `T? = null` and an enum field is a nested enum class. Decode `properties` into them instead of reading the map by hand.
 {{/lang}}
 
 ## Invitations
@@ -139,7 +145,7 @@ const invited = await ctx.invitations.getBy("stripeCustomerId", "cus_123"); // p
 
 ## Reporting which metadata categories hold rows
 
-`primitive metadata report user` {{ status: cli:metadata report }} starts a report over the app's current members and polls it to a table of each resource metadata category still holding rows on them, its exact row count, and whether its config still exists; `report group` and `report collection` do the same over the app's groups and collections. The report is admin-only (the admin API's `apps/{appId}/users/metadata-report`, with `resourceType` `user`, `group` or `collection` in the start body; `write` to start and `read` to read).
+`primitive metadata report user` {{ status: cli:metadata report | replaced-by: user properties, or a db3 database keyed by the group or collection id }} starts a report over the app's current members and polls it to a table of each resource metadata category still holding rows on them, its exact row count, and whether its config still exists; `report group` and `report collection` do the same over the app's groups and collections. The report is admin-only (the admin API's `apps/{appId}/users/metadata-report`, with `resourceType` `user`, `group` or `collection` in the start body; `write` to start and `read` to read).
 
 ```bash
 primitive metadata report user --json             # { status, report: { members, membersWithRows, rows, categories: [{ category, rows, configured }] }, note }

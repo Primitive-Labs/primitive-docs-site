@@ -52,7 +52,7 @@ caller's call is refused `FUNCTION_INPUT_LIST_MISSING`. See
 
 ```bash
 primitive config push
-primitive functions invoke greet --input '{"name":"Ada"}'
+primitive functions invoke greet --input '{"name":"Ada"}' --user ada@example.com
 ```
 
 | Argument | Purpose |
@@ -84,10 +84,9 @@ a version. It preserves authored sources for `config pull`.
   All other compiler options come from `functions/tsconfig.json` (no DOM); do
   not set `rootDir` there.
 - Import npm packages by name. The built bundle is limited to 5 MB.
-- Pushing a function or a `schemas/` file needs `primitive-admin` 1.3.0 or newer, the first
-  CLI whose generated handler types carry the `input` list. An older CLI's push is refused
+- Pushing a function or a `schemas/` file needs `primitive-admin` 1.3.0 or newer. An older CLI's push is refused
   with `CLI_VERSION_TOO_OLD`, or `COMPILED_PAYLOAD_REQUIRED` when it carries no compiled
-  schemas; run `npm install -g primitive-admin@latest` and push again.
+  schemas; update the CLI with the package manager that installed it (`pnpm add -g primitive-admin@latest` or `npm install -g primitive-admin@latest`) and push again.
 - Treat generated declarations as build output. Use `primitive functions
   codegen --check` in CI; it fails, with push's message, on a schema or a
   db3 type file push refuses. Function, prompt, `schemas/`, db3 and user property
@@ -105,12 +104,12 @@ a version. It preserves authored sources for `config pull`.
 - The server loads each new version once with no network and no credentials.
   Module-level code that throws, awaits I/O, or runs long refuses that
   function's push with `FUNCTION_PROBE_FAILED`; keep such work in the handler.
-- A tree that holds a function still on the legacy `access` rule (an `access`
+- A tree that holds a function gated by an `access` rule (an `access`
   line in its TOML, or an entry with no `authorize`) does not push, changed or
   not: push and `--dry-run` name each one, `config diff` shows it Invalid, and
   nothing in the tree is applied. The deployed version keeps running. Port it
   ([Access Control: Porting an `access` rule](AGENT_GUIDE_TO_PRIMITIVE_ACCESS_CONTROL.md#porting-an-access-rule));
-  re-activate a legacy version with `functions activate`, not by pushing.
+  re-activate a version gated by an `access` rule with `functions activate`, not by pushing.
 - A failed function build can leave other configuration changes applied.
 - An agent whose tool names a function that failed to build or typecheck, and
   that the app does not hold (never pushed, or archived), is not pushed. Its
@@ -174,6 +173,25 @@ both an invoke result and a run status, so one function reads either:
 | `timeoutMs` | Request deadline: 5 000 ms default, 30 000 ms maximum. |
 | `runKey` | Deduplicates task starts; ignored by request invocations. A *failed* run keeps its key — retry with a new one. |
 
+### Typed client invokers
+
+Generate a client helper per function from its `inputSchema` and
+`outputSchema`. It types the input and output of `invoke`, `start`,
+`getStatus`, `waitFor` and `terminate`:
+
+```typescript
+import { greet } from "../primitive/dev/functions/generated/greet.generated";
+
+const result = await greet(client).invoke({ input: { name: "Ada" } });
+result.output?.greeting;
+```
+
+`config push` (or `primitive functions codegen`) writes
+`functions/generated/<key>.generated.ts`. Each also exports the values of every
+enum it types as `<Type><Field>Values = [...] as const`.
+
+Add `--check` in CI to fail on stale files. Never edit a generated file.
+
 ### Callers who are not signed in
 
 A call with no `Authorization` header is admitted only when the app sets
@@ -198,19 +216,32 @@ The run reads the app's data and writes to app-held databases. These throw
 creating a database, and changing one the app does not hold. A call about one user must pass `userId`, and naming a member
 works only for reads in a function that declares `users:readAny`.
 
-A JS or Swift client created without a token makes signed-out calls.
+A client created without a token makes signed-out calls:
+
+```typescript
+  const client = await initializeClient({
+    apiUrl: "https://primitiveapi.com",
+    wsUrl: "wss://primitiveapi.com",
+    appId: "YOUR_APP_ID",
+  });
+
+  // No sign-in: the call carries no token, so the function runs signed out.
+  const { output } = await client.functions.invoke<{ visitors: number }>(
+    "landing-stats",
+    { input: {} },
+  );
+  console.log(output?.visitors);
+```
 
 #### Serving a database named by the caller
 
 A public function that reads a database id from its input must check it in
-`authorize`, or any caller can read any database of the app. Use a helper;
-both admit on public access only while the database is public and
-`[app] signedOutAccess` is on:
-
-| Helper | Admits | `ctx.auth` |
-|---|---|---|
-| `requirePublicDb3(db3IdOf, type?)` | anyone while the database is public | `{ db3Id }` |
-| `requireDb3Level(db3IdOf, type, minLevel, options?)` | a signed-in caller at `minLevel`+ (owner > read-write > reader); with `{ orPublic: true }` (needs `"reader"`) also anyone while public | `{ db3Id, via: "sharing" \| "public", level }` |
+`authorize`, or any caller can read any database of the app. Use a helper
+(ACCESS_CONTROL guide, "Helpers"): `requirePublicDb3` admits anyone while the
+database is public; `requireDb3Level(…, "reader", { orPublic: true })` admits a
+signed-in caller by sharing level and anyone else while public, with
+`ctx.auth.via` `"sharing"` or `"public"`. Both admit on public access only
+while the database is public and `[app] signedOutAccess` is on.
 
 ```ts
 import { defineFunction, requireDb3Level } from "primitive-functions";
@@ -898,34 +929,13 @@ an attempt the run row's code is the whole statement; there is nothing in
 
 ### Locks
 
-Wait for a named lock with `ctx.locks.withLock(key, { ttlMs, timeoutMs, owner? }, fn)`: it acquires, runs `fn(handle)` while the key is held, and releases in `finally` — on a return and on a throw. It answers `fn`'s value; `fn`'s own error propagates unchanged after the release. A function is the only caller that can take a lock (the lock routes refuse anything else `FUNCTION_ROUTE_FUNCTION_ONLY`), so its `authorize` decides who may take its keys.
+Take a named lock with `ctx.locks.withLock(key, { ttlMs, timeoutMs, owner? }, fn)`, or `ctx.locks.acquire` and `ctx.locks.release`. The calls, `LOCK_TIMEOUT`, the owner rule and lease sizing are in the [Locks guide](AGENT_GUIDE_TO_PRIMITIVE_LOCKS.md#locking-in-a-function). What a wait costs depends on the runtime:
 
-```ts
-import { defineFunction, requireSignedIn } from "primitive-functions";
-
-export default defineFunction({
-  input: ["itemId"],
-  authorize: requireSignedIn(),
-  handler: async (input: { itemId: string }, ctx, step) => {
-    return ctx.locks.withLock(`ingest:${input.itemId}`, {
-      ttlMs: 600_000,
-      timeoutMs: 360_000, // task runtime; a request must fit its remaining budget
-    }, async () => {
-      await step.do("ingest", async () => { /* work that must not overlap */ });
-      return { ingested: true };
-    });
-  },
-});
-```
-
-- **Not acquired within `timeoutMs`:** `withLock` throws an error with `name` and `code` `LOCK_TIMEOUT`, its `details` carrying `owner`, `holderKind`, `leaseExpiresAt` and `rateLimited`; `fn` never runs. It settles `FUNCTION_THREW` unless caught.
-- **To branch on contention instead**, call `ctx.locks.acquire(key, options)` and `ctx.locks.release(handle)` in a `try`/`finally`. `acquire` never throws for "not acquired": it answers `{ acquired: true, handle }` or `{ acquired: false, timedOut: true, rateLimited, heldBy, holderKind, owner, leaseExpiresAt }`. `release` answers `{ released: true }` or `{ released: false, reason: "not_holder" | "not_held" }`.
-- **The owner defaults to `ctx.runId`**, so a run never waits on its own hold: a resumed slice, or a second call on a key the run already holds, re-takes it at once with a **fresh handle**, and the previous handle is fenced (`release` answers `not_holder`, `renew` answers `lease_lost`). The match is the same principal, the same kind of caller and the same owner string — so a member who started the task cannot rotate or release the lease their function holds. When a run key coalesces several triggers into one run, pass `owner: ctx.trigger.runKey ?? ctx.runId`. Never a static string: two unrelated runs presenting one would re-enter each other's hold. A nested `withLock` on the same key re-enters, and its release frees the outer hold: use distinct keys or one wrapper.
 - **Cost.** Each attempt asks the platform to wait server-side for up to 30 seconds and answers the moment the key frees: no CPU, one platform call and one acquire attempt per half-minute of waiting. `timeoutMs` is capped at 1 hour (a `TypeError` above it); for longer coordination put a `step.sleep` between `acquire` calls. `ttlMs`, `timeoutMs` and the key are validated at the call (`TypeError` naming the option).
 - **Task runtime:** each attempt is a step, so the wait survives a reset or a deploy and the slice clock is refreshed at every attempt. It does not hibernate: the engine suspends nothing shorter than five minutes.
 - **Request runtime:** the whole `timeoutMs` must fit the invocation's remaining budget, or the call fails `FUNCTION_RUNTIME_REFUSED` before any attempt. A webhook delivery has 5 seconds in all; hand a longer wait to a task with `ctx.functions.start`.
 
-The one-shot calls stay available as `ctx.api.locks.tryAcquire` / `renew` / `release` / `status`; `tryAcquire` takes `waitMs` for the same server-side wait. Under the task runtime make those raw calls **live, outside `step.do`** — a memoized acquire hands a resumed slice the handle a previous slice was given, and that handle no longer works. `ctx.locks` does this itself. `status.owner` tells your own hold from another's.
+Under the task runtime make the one-shot `ctx.api.locks` calls **live, outside `step.do`** — a memoized acquire hands a resumed slice the handle a previous slice was given, and that handle no longer works. `ctx.locks` does this itself.
 
 ### What resets a running task
 
@@ -1018,7 +1028,7 @@ authorize: async (input: { db3Id: string }, auth) => {
 `requireDb3Level` and `requirePublicDb3` wrap both reads (see "Serving a database named by the caller").
 
 For another user, or from the handler: `ctx.api.db3.validateAccess({ db3Id, body: { userId } })` →
-`{ hasAccess, permission?, accessSource? }` (`accessSource`: `owner`, `grant`, `group`, `link`, `app`, or `resource` when a platform resource such as an agent session holds the database and its members read it).
+`{ hasAccess, permission?, accessSource?, accessSourceId? }` (`accessSource`: `owner`, `grant`, `collection`, `group`, `link`, `app`, or `resource` when a platform resource such as an agent session holds the database and its members read it; `accessSourceId` is the collection's or group's id).
 Omitting `body.userId` describes the function's own app authority, not the caller — always pass it.
 Both resolve grants, groups, collections, link and app access exactly as the database enforces them; an app role
 is not a content grant. A sync-off database answers no access for every member — gate those on
@@ -1044,19 +1054,19 @@ const page = await ctx.api.collections.list({ userId: member.userId });
 | App-wide reads (`groups.list`, `users.list`) | None |
 | Calls that hand something to a user (`users.setProfile`, `ctx.channels.authorize`) | Names the recipient; not restricted below |
 
-Naming a user other than the caller, with an optional or a required `userId`:
+Naming a user other than the caller, with an optional or a required `userId`. No app user has app authority, so a member's stored role is never read here, whatever it is:
 
 | Run | `userId` omitted | Another member |
 | --- | --- | --- |
 | No caller | `FUNCTION_SUBJECT_REQUIRED` | Allowed |
-| Invoked by an app owner or admin | The caller | Allowed |
-| Invoked by any other member | The caller | `SUBJECT_USER_FORBIDDEN` (403) |
-| Invoked by any other member, function declares `users:readAny` / `users:actAsAny` | The caller | Allowed on reads / on calls acting as them |
+| Invoked by a member | The caller | `SUBJECT_USER_FORBIDDEN` (403) |
+| Invoked by a member, function declares `users:readAny` / `users:actAsAny` | The caller | Allowed on reads / on calls acting as them |
 | A tool, context or history run, and anything it starts | The initiator | `SUBJECT_USER_FORBIDDEN` (403) |
 | A signed-out caller's run | `FUNCTION_SUBJECT_REQUIRED` | Allowed on reads with `users:readAny`; otherwise `SUBJECT_USER_FORBIDDEN` (403) |
 
-The role is read at each call, so a task sees a role change made while it
-slept. A named user who is not a member throws `SUBJECT_USER_NOT_FOUND` (404)
+A task keeps the capabilities, subject grants included, of the config version it
+started on; a new version's grants apply only to new runs — see [Versions and rollback](#versions-and-rollback).
+A named user who is not a member throws `SUBJECT_USER_NOT_FOUND` (404)
 on the optional-`userId` calls and on `ctx.usage.forUser`. Of the other
 required-`userId` reads, `groups.listUserMemberships` answers an empty list and
 the rest a plain 404 with no code.
@@ -1081,7 +1091,7 @@ Gotchas:
 await ctx.users.setProperties(userId, { plan: "pro" }, { condition: { "properties.plan": "free" } });
 ```
 
-`ctx.users.list(options?)`/`iterate(options?)` page the roster directly (`limit` ≤100, `cursor`; `iterate` is `list` as an `AsyncIterable`, for a request function or a single-slice loop only — a durable loop still takes its own pages inside `step.do` with an explicit cursor). Both keep working, take no filter, and are soft-deprecated: prefer `ctx.users.query` to filter/sort/page up to 1,000, and [`ctx.users.forEachBatch`](#walking-every-user) to run a function over every match instead of paging by hand.
+`ctx.users.list(options?)`/`iterate(options?)` page the roster directly (`limit` ≤100, `cursor`; `iterate` is `list` as an `AsyncIterable`, for a request function or a single-slice loop only — a durable loop still takes its own pages inside `step.do` with an explicit cursor). Both take no filter and are deprecated: use `ctx.users.query` to filter/sort/page up to 1,000, and [`ctx.users.forEachBatch`](#walking-every-user) to run a function over every match instead of paging by hand.
 
 `ctx.invitations.getBy(name, value)` finds a pending invitation by a unique value its `initialProperties` will give the invitee — see [Invitations](AGENT_GUIDE_TO_PRIMITIVE_USER_PROPERTIES.md#invitations).
 
@@ -1270,7 +1280,7 @@ if (!found.exists) {
 ```
 
 - `get({ invitationId })` (with `inviteToken` and `status`), `list({ limit, cursor })` and `delete({ invitationId })` reach every invitation in the app; member invitation settings and quotas do not apply.
-- `role` is `"member"` only: `admin`/`owner` answers `403 FUNCTION_INVITE_MEMBER_ONLY`. Promote after sign-up with `ctx.api.users.setRole` (`users:setRole` capability).
+- `role` is `"member"` only: `admin`/`owner` answers `403 FUNCTION_INVITE_MEMBER_ONLY`. `ctx.api.users.setRole` cannot promote anyone (app users have no app roles) — add the person to a group after sign-up instead. A function declaring the `users:setRole` capability gets `400 APP_ROLES_REMOVED`; one that doesn't is refused `403 FUNCTION_HIGH_BLAST_GRANT_MISSING` first. Either way, no role is granted.
 - Duplicates answer `400 USER_ALREADY_MEMBER` or `400 INVITATION_PENDING` (`error.errorCode`). The email is stored lowercased; a case variant is a duplicate.
 - `ctx.api.invitations.accept` is refused (`403 FUNCTION_ROUTE_NOT_ALLOWED`); the invitee accepts in the client.
 - With no caller, `invitedBy` is `sys:<appId>` and `sendEmail: true` sends nothing.
@@ -1309,7 +1319,7 @@ const usage = await ctx.usage.forUser(member.userId, { since: new Date(Date.now(
 const tokens = usage.meters.find((line) => line.meter === "llm.tokens.in")?.quantity ?? 0;
 ```
 
-- Naming follows [Which user a call is about](#which-user-a-call-is-about): another member needs an owner- or admin-invoked run, a run with no caller, or `users:readAny`; an agent-driven run reads only its initiator.
+- Naming follows [Which user a call is about](#which-user-a-call-is-about): another member needs a run with no caller, or a function declaring `users:readAny`; an agent-driven run reads only its initiator.
 - `SUBJECT_USER_NOT_FOUND` (404) for anyone who is not a member of this app; `USAGE_WINDOW_INVALID` (400) for a bound that is not ISO 8601 or `since` not before `until`; `USAGE_WINDOW_TOO_OLD` (400) for `since` more than 90 days ago.
 
 ## Helpers: `pMap`, `ulid`, `stepPolicy`
@@ -1359,7 +1369,7 @@ The handle's contract:
 - **Retries:** a write that timed out may have applied; resend it with the same `requestId` and it applies once.
 - **Paging:** `query` answers 100 records when `limit` is omitted and takes a `limit` up to 10,000 (larger is refused, never clamped); a page stops before 8 MiB of records. Loop on `hasMore`, passing `nextCursor` back as `cursor` with the same `sort`.
 - **Includes:** `include` nests up to 3 levels; a `hasMany` include reads at most 1,000 related records per request (`DB3_PAGE_TOO_LARGE` past either budget).
-- **Typed filters and sorts.** The `ctx.db3(id, "<type>").model("<Model>")` handle types the filter and sort of `query`, `count` and `aggregate` (`options.filter`, `options.sort.direction`) from the model's declared fields. Each read of `ctx.db3(id, "<type>").batchRead([...])` or `.batch([...])` is checked the same way against the model it names (a `query`/`count` read's `filter` and `sort`, an `aggregate` read's `options.filter`); type a reads list built elsewhere `Array<Db3TypeBatchReadOp<"<type>">>` to have it checked where it is written. In this release a mismatch through the handle (`$startsWith` on a number) is a `config push` warning and the function still ships; a later release refuses it. `save`'s `upsertOn` and a batch `upsert`'s `constraint` are checked the same way: a literal must be one of the model's unique fields or named unique constraints; a `string` variable is not checked. Each model also gets `Db3.<Model>Filter`, `Db3.<Model>Sort` and `Db3.<Model>Unique` (those names) in `functions/primitive.d.ts`; a value annotated with them (`const filter: Db3.OrdersFilter = { total: { $gte: 10 } }`) is refused by the typecheck now. To make the handle's mismatches errors now, add `functions/db3-strict.d.ts` holding `export {};` and then `declare module "primitive-functions" { interface Db3FilterTyping { enforced: true } }`. A declared field takes the operators and values the web and Swift clients take for its kind (table below): a string for `string`, `id` and an enum, a date string for `date` (`.toISOString()`, never a `Date`), `null` for those kinds; a `stringset` takes no value (`$contains`/`$all` match members, `null` an absent set) and a `vector` only `$exists`; at most one of `$startsWith`, `$endsWith`, `$containsText` per field; `$and`/`$or` nest, `$search`/`$near` are top-level; a sort takes `1` or `-1`. Null and unset matching: [Databases guide](AGENT_GUIDE_TO_PRIMITIVE_DATABASES.md#records). Gotchas: a field the model doesn't declare is open, so a misspelled field name is not refused; a filter variable typed `Record<string, unknown>` is not checked, so type it `Db3.<Model>Filter`; the opt-in file must start with `export {};`, or it replaces the `primitive-functions` module and every function importing it fails to push. `--no-typecheck` skips the warning check too.
+- **Typed filters and sorts.** The `ctx.db3(id, "<type>").model("<Model>")` handle types the filter and sort of `query`, `count` and `aggregate` (`options.filter`, `options.sort.direction`) from the model's declared fields. Each read of `ctx.db3(id, "<type>").batchRead([...])` or `.batch([...])` is checked the same way against the model it names (a `query`/`count` read's `filter` and `sort`, an `aggregate` read's `options.filter`); type a reads list built elsewhere `Array<Db3TypeBatchReadOp<"<type>">>` to have it checked where it is written. A mismatch through the handle (`$startsWith` on a number) is a `config push` warning and the function still ships. `save`'s `upsertOn` and a batch `upsert`'s `constraint` are checked the same way: a literal must be one of the model's unique fields or named unique constraints; a `string` variable is not checked. Each model also gets `Db3.<Model>Filter`, `Db3.<Model>Sort` and `Db3.<Model>Unique` (those names) in `functions/primitive.d.ts`; a value annotated with them (`const filter: Db3.OrdersFilter = { total: { $gte: 10 } }`) is refused by the typecheck now. To make the handle's mismatches errors now, add `functions/db3-strict.d.ts` holding `export {};` and then `declare module "primitive-functions" { interface Db3FilterTyping { enforced: true } }`. A declared field takes the operators and values the web and Swift clients take for its kind (table below): a string for `string`, `id` and an enum, a date string for `date` (`.toISOString()`, never a `Date`), `null` for those kinds; a `stringset` takes no value (`$contains`/`$all` match members, `null` an absent set) and a `vector` only `$exists`; at most one of `$startsWith`, `$endsWith`, `$containsText` per field; `$and`/`$or` nest, `$search`/`$near` are top-level; a sort takes `1` or `-1`. Null and unset matching: [Databases guide](AGENT_GUIDE_TO_PRIMITIVE_DATABASES.md#records). Gotchas: a field the model doesn't declare is open, so a misspelled field name is not refused; a filter variable typed `Record<string, unknown>` is not checked, so type it `Db3.<Model>Filter`; the opt-in file must start with `export {};`, or it replaces the `primitive-functions` module and every function importing it fails to push. `--no-typecheck` skips the warning check too.
 
 | Kind | Operators |
 |---|---|
@@ -1407,9 +1417,9 @@ belongs to, with `permission`. `ctx.api.db3.listHeldByUser({ userId })` and
 and those shared with them, as `client.db3.listMine` entries (`via: "held"` or
 `"shared"`); the held listing includes sync-off databases. Both take `tag` and
 `type` filters. Loop on `hasMore`, since a page can be short or empty while
-`hasMore` is `true`. A non-member throws 404. No capability gates them: a run
-with no caller, or one an app owner or admin invoked, can list any member's, so
-keep such a function admin-only or trigger-only.
+`hasMore` is `true`. A non-member throws 404. A run with no caller may list
+any member's; one a member invoked needs `users:readAny` to list someone
+else's — keep such a function behind a trigger, or declare the grant.
 
 ```ts
 // A nightly sweep over what one member holds, typed databases only.
@@ -1474,8 +1484,8 @@ function's count with `primitive rate-counters get fn:<function-id>` (the id
 
 The platform adds no cap of its own on how many task runs run at once; the
 start rate above is its only control. The task runtime has its own
-ceilings: at most 50 000 task runs running at once per
-Cloudflare account, shared by every environment on that account, and up to 100 new starts per second per
+ceilings: at most 50 000 task runs running at once across the platform,
+shared by every environment and app it hosts, and up to 100 new starts per second per
 environment, shared by every app and function. A run only sleeping, waiting
 on a retry, or waiting on an event does not count toward the running ceiling;
 once it is reached, a waiting run that becomes ready waits for a free slot. Under this shared load a run waits longer
@@ -1701,6 +1711,83 @@ when = "body.type == 'url_verification'"   # CEL over this request's body, query
 response = { status = 200, contentType = "text/plain", body = "{{ body.challenge }}" }
 ```
 
+`maxBodyBytes` on `[function.triggers.webhook]` defaults to 5 MiB and goes up
+to 25 MiB; a larger delivery is rejected before the function runs.
+
+Public-key schemes take a `[function.triggers.webhook.verification.<scheme>]`
+table and no `signingSecret`:
+
+| Scheme | Setting | Value |
+| --- | --- | --- |
+| `discord` | `publicKey` | The application's public key: 64 hex characters |
+| `jwt` | `header` | The header carrying the token |
+| `jwt` | `algorithms` | A non-empty subset of `ES256`, `ES384`, `ES512`, `RS256`, `PS256`, `EdDSA` |
+| `jwt` | `bodyHashClaim` | The claim holding the SHA-256 of the request body |
+| `jwt` | `bodyHashEncoding` | `hex` (default), `base64` or `base64url` |
+| `jwt` | `issuer` | Optional; the token's issuer must match |
+| `jwt` | `jwks` or `jwksUrl` | Exactly one. Each inline `jwks` key needs a `kid` matching the token header (1–128 letters, digits, `_`, `.`, `-`). `jwksUrl` is a public HTTPS URL on port 443, fetched and cached, so a key rotation needs no push |
+| `plaid` | `environment` | `sandbox` or `production` |
+| `plaid` | `clientId`, `secret` | Whole `{{secrets.KEY}}` references; the header, algorithm and body-hash claim are fixed |
+
+```toml
+[function.triggers.webhook]
+verificationScheme = "jwt"
+toleranceSeconds = 300
+
+[function.triggers.webhook.verification.jwt]
+header = "X-Provider-Signature"
+algorithms = ["ES256"]
+bodyHashClaim = "request_body_sha256"
+jwksUrl = "https://tenant.auth0.com/.well-known/jwks.json"
+```
+
+A credential field in a verification table must be a whole `{{secrets.KEY}}`
+reference. Removing a setting from a declared verification table clears it on
+the next push.
+
+For a provider whose signature none of the named schemes match, describe it
+under the `custom` scheme with
+`[function.triggers.webhook.verification.custom.detachedSignature]`. Without
+that table, `custom` reads `X-Webhook-Signature` as `t=<unix>,v1=<hmac hex>`
+over `<t>.<body>`.
+
+| Setting | Value |
+| --- | --- |
+| `primitive` | `"hmac-sha256"` |
+| `encoding` | `hex`, `base64` or `base64url` |
+| `signature` | `{ header, key?, prefix? }`. With `key`, the header is read as comma-separated `key=value` and that field is the signature; `prefix` is stripped from it |
+| `signedPayload` | The signed parts, in the provider's order. Each part has exactly one of `literal`, `body = true`, `header`, `signatureField`; exactly one part is the body |
+| `freshness` | Optional. `{ from = { header } or { signatureField }, format }`, with `format` one of `unixSeconds`, `unixMilliseconds`, `rfc3339`, `httpDate`. Its source must also be a `signedPayload` part |
+| `dedup` | Optional. `{ signedBodyPointer }`: a JSON Pointer to the event id in the signed body. Without a usable id, the signed payload's hash is the duplicate key |
+| `externalEventId` | Optional. `{ untrustedHeader }`: an id for display and correlation; it never drives deduplication |
+
+```toml
+[function.triggers.webhook]
+verificationScheme = "custom"
+signingSecret = "{{secrets.ACME_WEBHOOK_SECRET}}"
+toleranceSeconds = 300
+
+# HMAC-SHA256 over "<X-Acme-Timestamp>|<raw body>"
+[function.triggers.webhook.verification.custom.detachedSignature]
+primitive = "hmac-sha256"
+encoding = "base64url"
+signature = { header = "X-Acme-Signature" }
+freshness = { from = { header = "X-Acme-Timestamp" }, format = "unixSeconds" }
+dedup = { signedBodyPointer = "/event/id" }
+
+[[function.triggers.webhook.verification.custom.detachedSignature.signedPayload]]
+header = "X-Acme-Timestamp"
+
+[[function.triggers.webhook.verification.custom.detachedSignature.signedPayload]]
+literal = "|"
+
+[[function.triggers.webhook.verification.custom.detachedSignature.signedPayload]]
+body = true
+```
+
+Push validates the table. Check a captured provider delivery with
+`triggers verify` before taking live traffic.
+
 Removing a webhook block stops delivery; restoring it resumes the same URL.
 Removing a cron entry cancels the schedule.
 
@@ -1798,7 +1885,7 @@ primitive functions runs steps <function-id> <run-id>
 Logs include output, errors, duration, version, and timing, with step and attempt labels
 where applicable. The attempt counts body runs since the task last paused and
 restarts at 1 after a pause; integration calls made in the body carry the same
-attempt. Owners and admins can read them for seven days.
+attempt. Console admins can read them for seven days.
 
 A shortened record ends with
 `… truncated: the platform's per-record cap dropped later lines`.
@@ -1815,15 +1902,24 @@ input validation and `authorize`; a `denied` record has `authorizeMs` only.
   the handler being called.
 - `authorizeMs`: the `authorize` call, on a version that has one.
 - `startupMs`: minting the credential and loading the bundle (request only).
-- `handlerMs`: the handler's run, including a cold isolate's start; on a task
+- `handlerMs`: the handler's run, including a cold execution environment's start; on a task
   record, the slice's run with every step in it.
 - `settleMs`: the answer to the record (output checks; on a task record, also
   reading the console output).
-- `coldStart: true`: the first call an isolate served.
+- `coldStart: true`: the first call an execution environment served.
 - `beforeStart.startupMs` (task records): loading before `startedAt`, not part
   of `durationMs`.
 - `calls`: up to 50 `ctx` platform calls as `{ op, offsetMs, ms, ok }`;
   `callsTruncated` counts the rest. No need to wrap `ctx` to time calls.
+- A call's `target`: where it went, names only, at most 512 bytes. A
+  database record call: `<type>/<model>` (`orders/LineItem`,
+  `(untyped)/LineItem` with no type; up to three models, then `+N`).
+  `ctx.db3.parallel`: the distinct targets joined by `;`. An integration or
+  prompt call: its key. Absent on other calls.
+- `calls[].rowsHandled`, `calls[].rowsRead`: on a database record call, the
+  records it returned or applied, and the stored rows it read. `count` handles
+  0, and so does a retried write that was already applied. `rowsHandled` and
+  `rowsRead` on `timing` total every call, those past 50 included.
 
 The time to send the answer comes after the record and is not in it.
 `functions logs --invocation` and `--run` print a one-line summary;
@@ -1877,13 +1973,17 @@ block.
 ### Running one
 
 ```bash
-primitive functions invoke <key> --input '{"n":21}'
-primitive functions start <key> --input '{"n":21}' --wait
+primitive functions invoke <key> --input '{"n":21}' --user ada@example.com
+primitive functions start <key> --input '{"n":21}' --as system --wait
 primitive functions runs wait <function-id> <run-id>
 ```
 
 `invoke` and `start` take the key; inspection commands take the function ID,
-which `primitive functions list` prints beside each key.
+which `primitive functions list` prints beside each key. Each run names who it
+runs as, or is refused before anything is sent: `--user <userId|email>` runs as
+that member through a ten-minute token the CLI revokes (`Ran as <user-id>`), and
+`--as system` runs with no caller, `ctx.user` `null` and `ctx.trigger.kind`
+`manual` (`Ran as system (manual, by admin:<admin-id>)`).
 `--timeout <seconds>` bounds an invoke request or a CLI wait; waits default to
 900 seconds. A wait timeout does not stop the task.
 
@@ -1893,16 +1993,13 @@ which `primitive functions list` prints beside each key.
 | `1` | It failed, timed out, was terminated, or the platform refused the call |
 | `124` | `runs wait` spent its budget with the run still going; it prints the resume command |
 | `130` | Ctrl-C, same resume line; a second one exits at once |
+
 | Flag | Identity | Notes |
 |---|---|---|
-| *(none)* | Your app user | `Ran as <user-id> (<role>)`; an `authorize` method gives an owner or admin no implicit bypass |
-| `--user <user-id>` | That app user | Mints a ten-minute token, invokes with it, revokes it on every path including Ctrl-C; the value is never printed. Owner and admin only |
-| `--as system` | No caller at all | `ctx.user` null, `ctx.trigger` `{ kind: "manual", userId: <you> }`, the app's system authority — the shape a cron or webhook fire has. Owner and admin only |
+| `--user <user-id>` | That app user | Mints a ten-minute token, invokes with it, revokes it on every path including Ctrl-C; the value is never printed. Console admins only |
+| `--as system` | No caller at all | `ctx.user` null, `ctx.trigger` `{ kind: "manual", userId: sys:<appId> }`, the app's system authority — the shape a cron or webhook fire has. Console admins only |
 
-
-`--user` and `--as system` are mutually exclusive. Invoking as yourself
-already exercises `authorize`, because it gives an owner or admin no implicit
-bypass.
+`--user` and `--as system` are mutually exclusive, and one of them is required.
 
 ### Versions and rollback
 

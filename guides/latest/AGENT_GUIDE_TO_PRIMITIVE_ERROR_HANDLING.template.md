@@ -18,6 +18,11 @@ Read `HttpError.serverCode`, including for file transfers and failed token refre
 
 `HttpError.authCode` gives a typed `AuthCode` when `serverCode` matches a known case; fall back to the raw `serverCode` string for codes the SDK does not yet name. Client-side sentinels use a `CLIENT_` prefix, so they never collide with a server code.
 {{/lang}}
+{{#lang kotlin}}
+Read `HttpError.serverCode`. Use `serverMessage` for diagnostics and `body` for the raw response.
+
+`HttpError.authCode` gives a typed `AuthErrorCode` when `serverCode` matches a known case; fall back to the raw `serverCode` string for any other code. Client-side sentinels use a `CLIENT_` prefix, so they never collide with a server code.
+{{/lang}}
 
 ## The Envelope
 
@@ -74,6 +79,10 @@ A request to a path that exists with a method it does not accept answers 405 `ME
 Any other 4xx is `INVALID_REQUEST`; any other 5xx is `INTERNAL_ERROR`.
 
 **The 409 distinction matters.** A generic conflict — a duplicate name, a resource that already exists — is `STATE_CONFLICT`. `CONFLICT` is reserved for the optimistic-concurrency refusal, which also carries `serverModifiedAt` and `expectedModifiedAt`. Do not route a `STATE_CONFLICT` through a merge/retry-on-conflict path.
+
+### `STORAGE_CONSISTENCY_PENDING` — safe to retry
+
+`503 STORAGE_CONSISTENCY_PENDING` means the server could not confirm a write in time. The write may have been stored, and nothing about the request was wrong. Retry the same request with the same request identifiers, a bounded number of times. Retry on this code, not on every 503.
 
 ## Gotchas
 

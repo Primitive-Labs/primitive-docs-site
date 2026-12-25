@@ -13,6 +13,8 @@ primitive secrets set WEATHER_API_KEY --summary "Weather API (staging)"   # valu
 primitive secrets set WEATHER_API_KEY --clear-summary
 primitive secrets list
 primitive secrets references WEATHER_API_KEY   # what names the key, set or not
+primitive secrets delete WEATHER_API_KEY       # refused while referenced
+primitive secrets delete WEATHER_API_KEY --confirm WEATHER_API_KEY
 ```
 
 ```toml
@@ -39,6 +41,15 @@ beta) lists each reference by `kind` (`function-capability`, `cel-rule`,
 `stored` saying whether the key holds a value. It scans configuration, so a
 deleted or never-set key still lists what would read it once set.
 
+`primitive secrets delete KEY` runs the same read first. With no references
+and a complete scan it deletes. Otherwise it deletes nothing, lists the
+references (or says the scan stopped at 1,000 objects of a kind), exits 1 and
+prints a retry command carrying `--confirm KEY`, `--app <id>` and, when one
+resolved, `--env <name>`. It never prompts: a script deleting a referenced key
+exits 1 until it passes `--confirm KEY`. A `--confirm` value that is not
+exactly the key is refused before any request, and a failed references read
+never deletes.
+
 Prefer integration references when the secret is an API credential. Read it
 in function code only when the function needs the value itself, such as when
 computing a signature.
@@ -46,16 +57,16 @@ computing a signature.
 ## Config vars
 
 ```bash
-primitive config set vars ADMIN_GROUP_ID=grp_01ABC
-primitive config push --only var/ADMIN_GROUP_ID
-primitive vars get ADMIN_GROUP_ID
+primitive config set vars EDITORS_GROUP_ID=grp_01ABC
+primitive config push --only var/EDITORS_GROUP_ID
+primitive vars get EDITORS_GROUP_ID
 ```
 
 Vars use the same key format, value-size limit, and per-app count as secrets.
 Store them in a flat `vars.toml`, without a `[vars]` table:
 
 ```toml
-ADMIN_GROUP_ID = "grp_01ABC"
+EDITORS_GROUP_ID = "grp_01ABC"
 API_HOST = "https://api.example.com"
 ```
 

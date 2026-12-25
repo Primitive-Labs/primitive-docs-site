@@ -15,8 +15,11 @@ Use the client’s authentication APIs to sign users in, restore sessions, and s
 | Sign in with Apple | Native one-call sign-in (`signInWithApple`); gate on `hasApple` |
 | Passkey | Native one-call sign-in/registration via `AuthenticationServices`; for returning users |
 {{/lang}}
+{{#lang kotlin}}
+| Passkey | One-call sign-in/registration through Credential Manager; for returning users |
+{{/lang}}
 
-Each method must be enabled in the Admin Console. Check availability with `getAuthConfig()` before showing UI.
+Each method is turned on under `[auth]` in `app.toml` (see the provider toggles row in Server App Settings ↔ Client Contract). Check availability with `getAuthConfig()` before showing UI.
 
 ## Client Setup (no template required)
 
@@ -184,16 +187,19 @@ Handle `PASSKEY_USER_VERIFICATION_FAILED` by asking the user to retry and comple
 Gate email sign-in UI on `emailSignInEnabled` from `getAuthConfig()`.
 
 {{#lang ts}}
-The exported `AUTH_CODES` constant covers: `ADDED_TO_WAITLIST`, `INVITATION_REQUIRED`, `DOMAIN_NOT_ALLOWED`, `INVALID_TOKEN`, `TOKEN_EXPIRED`, `PASSKEY_NOT_ENABLED`, `PASSKEY_RP_NOT_CONFIGURED`, `PASSKEY_USER_VERIFICATION_FAILED`, `MAGIC_LINK_NOT_ENABLED`, `WAITLIST_ENTRY_UPDATED`, `INVITE_TOKEN_INVALID`. A bad invite token — invalid, expired, or already redeemed — always answers `INVITE_TOKEN_INVALID`. The server may also return `RATE_LIMITED`, `OTP_MAX_ATTEMPTS`, `RESERVED_EMAIL_FOR_ADMIN`, and `GOOGLE_OAUTH_MISCONFIGURED` (the selected Google client's `clientSecret` does not resolve to a stored app secret — an operator fix, not a user one; only the web flow returns it, since a PKCE sign-in is not failed closed on an unresolvable stored value — it still needs the same fix, it just fails at Google as `INVALID_TOKEN` instead) — compare those as string literals.
+The exported `AUTH_CODES` constant covers: `ADDED_TO_WAITLIST`, `INVITATION_REQUIRED`, `DOMAIN_NOT_ALLOWED`, `INVALID_TOKEN`, `TOKEN_EXPIRED`, `PASSKEY_NOT_ENABLED`, `PASSKEY_RP_NOT_CONFIGURED`, `PASSKEY_USER_VERIFICATION_FAILED`, `MAGIC_LINK_NOT_ENABLED`, `WAITLIST_ENTRY_UPDATED`, `INVITE_TOKEN_INVALID`. A bad invite token — invalid, expired, or already redeemed — always answers `INVITE_TOKEN_INVALID`. The server may also return `RATE_LIMITED`, `OTP_MAX_ATTEMPTS`, `RESERVED_EMAIL_FOR_ADMIN`, `AUTH_USER_DISABLED`, `EMAIL_NOT_VERIFIED` (Sign in with Google or Apple refused because the provider reports the account's email as unverified), and `GOOGLE_OAUTH_MISCONFIGURED` (the selected Google client's `clientSecret` does not resolve to a stored app secret — an operator fix, not a user one; only the web flow returns it, since a PKCE sign-in is not failed closed on an unresolvable stored value — it still needs the same fix, it just fails at Google as `INVALID_TOKEN` instead) — compare those as string literals.
 
 The same `AuthError` codes apply to `emailSignInRequest`/`magicLinkVerify`, the `passkey*` methods, and the OAuth code exchange — `handleOAuthCallback` and the static `exchangeOAuthCode` reject with `AuthError` too, so a Google sign-in that lands on the waitlist arrives as `err.code === AUTH_CODES.ADDED_TO_WAITLIST` rather than as message text.
 {{/lang}}
 {{#lang swift}}
-`AuthCode` also carries the SDK-generated cases `.tokenInvalid`, `.refreshFailed`, `.networkError`, and `.unauthorized`, plus `.passkeyNotEnabled`, `.passkeyRpNotConfigured`, `.passkeyUserVerificationFailed` and `.memberInvitationsDisabled` from the server. Server codes outside the enum (e.g. rate limiting) arrive with `code == nil` — fall back to `error.message`.
+`AuthCode` has a case for every code the server returns to an app, among them `.passkeyNotEnabled`, `.passkeyRpNotConfigured`, `.passkeyUserVerificationFailed`, `.memberInvitationsDisabled`, `.rateLimited`, `.otpMaxAttempts`, `.authUserDisabled` and `.emailNotVerified` (Sign in with Apple or Google refused because the provider reports the account's email as unverified), plus the SDK-generated cases `.tokenInvalid`, `.refreshFailed`, `.networkError` and `.unauthorized`. A code the SDK does not name yet arrives with `code == nil` — fall back to `error.message`.
 
 The same `AuthError` codes apply to `emailSignInRequest`/`magicLinkVerify` and `handleSignInCallback`, which refuses a URL outside its grammar with `.invalidToken`.
 
 **Don't sign the user out on every failed call.** When a request gets a 401 the client refreshes the token and retries. If the refresh itself can't reach the server, the call does not fail as an HTTP 401 — it fails as a transport error carrying no HTTP status, because that is a transient outage rather than a rejected credential. Retry it instead of clearing the session. Only a refresh the server actually rejects surfaces as `HttpError(status: 401, message: "Invalid credentials")`, and that is the one to sign out on.
+{{/lang}}
+{{#lang kotlin}}
+`AuthErrorCode` has an entry for every code the server returns to an app, among them `PASSKEY_USER_VERIFICATION_FAILED`, `RATE_LIMITED`, `OTP_MAX_ATTEMPTS`, `AUTH_USER_DISABLED` and `EMAIL_NOT_VERIFIED` (Sign in with Google or Apple refused because the provider reports the account's email as unverified), plus the client's own `TOKEN_INVALID`, `REFRESH_FAILED`, `NETWORK_ERROR` and `UNAUTHORIZED`. A code the SDK does not name yet leaves `authCode` null — fall back to `serverCode`.
 {{/lang}}
 
 ---
@@ -208,18 +214,13 @@ Set authentication fields in the environment’s `app.toml`, then run `primitive
 | `googleClients[<type>].redirectUris` | The Google callback is validated against the entries, and the matching one SELECTS the client used for the exchange — a URI listed by no entry returns 400 `Invalid redirect URI`, and a URI may appear in only one entry. | `[auth.google.clients.<type>].redirectUris` in `app.toml` → `config push` (non-localhost must be https) |
 | `emailRedirectUris` | The sign-in-link allow-list. **Fail-closed**: with an empty or missing list the sign-in email carries the code alone; a target that misses a non-empty list is rejected 400 `Invalid redirect URI`. New apps are seeded with the localhost dev callback. `http`/`https` match by origin; a custom scheme matches on scheme + authority, so `myapp://` covers `myapp://oauth/callback` but no other scheme or host. | `[auth].emailRedirectUris` in `app.toml` → `config push` |
 | `baseUrl` | Used for links in auth emails / redirects. | `[app].baseUrl` in `app.toml` → `config push` |
-{{#lang ts}}
-| Provider toggles | What `getAuthConfig()` reports. | `[auth]` in `app.toml` (`googleOAuthEnabled`, `emailSignInEnabled`, `passkeyEnabled` + `[auth.passkeys]`) → `config push`. |
-{{/lang}}
-{{#lang swift}}
-| Provider toggles | What `getAuthConfig()` reports. | `[auth]` in `app.toml` (`googleOAuthEnabled`, `emailSignInEnabled`, `appleSignInEnabled`, `appleAudiences`) → `config push`. Enable Sign in with Apple by setting `appleSignInEnabled = true` and `appleAudiences = ["<bundle-id>"]` (`hasApple` then reports true). |
-{{/lang}}
+| Provider toggles | What `getAuthConfig()` reports. | `[auth]` in `app.toml` → `config push`: `googleOAuthEnabled`, `emailSignInEnabled`, `passkeyEnabled` (with a relying party under `[auth.passkeys]`), and `appleSignInEnabled` with `appleAudiences = ["<bundle-id>"]` (`hasApple` then reports true). |
 
 {{#lang ts}}
 **CORS misconfiguration blocks bootstrap.** When the serving origin is missing from `corsAllowedOrigins`, the browser blocks the client's bootstrap refresh (`POST …/api/auth/refresh` → 403, no `access-control-allow-origin`): `initializeClient` throws `initializeClient refresh failed (network)` before `getAuthConfig()` is reached, and the template app's login surfaces the error. Fix by adding the serving origin to `[cors].allowedOrigins` and running `primitive config push --only app`; inspect with `primitive apps get`. Common triggers: serving on a non-default port, or a newly deployed domain.
 {{/lang}}
 
-Dev → prod checklist: in `app.toml`, add the production origin to `[cors].allowedOrigins`, set `[app].baseUrl`, add the production OAuth callback to the `redirectUris` of the Google client that will redirect there (`[auth.google.clients.web]` for a browser), and add the production sign-in-link callback to `[auth].emailRedirectUris`; run `primitive config push`; then re-check `getAuthConfig()` reports the expected methods.
+Dev → prod checklist: in `app.toml`, add the production origin to `[cors].allowedOrigins`, set `[app].baseUrl`, add the production OAuth callback to the `redirectUris` of the Google client that will redirect there (`[auth.google.clients.web]` for a browser), add the production sign-in-link callback to `[auth].emailRedirectUris`, and, with passkey sign-in on, add a relying party for the production host, `[auth.passkeys."<host>"]` with a `name`; run `primitive config push`; then re-check `getAuthConfig()` reports the expected methods.
 
 ---
 
@@ -251,10 +252,28 @@ Configuration reads return secret references, not secret values.
 
 If web sign-in returns `GOOGLE_OAUTH_MISCONFIGURED`, check that the selected Google client references an existing app secret.
 
+{{#lang kotlin}}
+### Credential Manager sign-in (the Android default)
+
+On Android, Google sign-in normally goes through Credential Manager in one call: no browser, no redirect. It needs Google on and a usable `web` client.
+
+{{ example: auth/google-credential-manager }}
+
+The redirect flow below is for an app that drives its own browser UI, for example to carry a waitlist enrollment or a continue URL through Google sign-in.
+
+{{/lang}}
 ### Start the flow
 
 {{ example: auth/oauth }}
 
+{{#lang kotlin}}
+`client.auth.startOAuthFlow(redirectUri, continueUrl, waitlist, inviteToken)` reads the sign-in settings and **returns** the authorization URL; open it yourself, such as in a Custom Tab. It uses the client entry whose `redirectUris` lists `redirectUri` exactly, of any type, and puts that entry's client id on the URL, because the server selects the same entry at the callback. On Android the redirect is an App Link (`https`) on the `web` entry. A custom-scheme URI listed by an `android` entry is selected the same way, but Google may refuse custom schemes for Android OAuth clients.
+
+`checkOAuthAvailable(redirectUri)` is true exactly when a flow can start for that URI, and false (never a throw) when the settings cannot be read. `waitlist` (`OAuthWaitlist(source, note)`) enrolls the user, and `inviteToken` accepts the named invitation when the callback resolves.
+
+A blank URI, Google off, or no usable entry listing the URI throws `OAuthSignInError` with kind `NOT_CONFIGURED`.
+
+{{/lang}}
 {{#lang ts}}
 `startOAuthFlow` throws `Error("OAuth not configured")` if `oauthRedirectUri` was not passed to `initializeClient`. The browser navigates away — code after the call doesn't run on success.
 
@@ -291,10 +310,31 @@ When the callback page can construct a client (you already have the JWT or are h
 
 {{ example: auth/oauth-callback }}
 
+{{#lang kotlin}}
+`handleOAuthRedirect(url)` reads `code`, `state` and `error` from the redirect URL; `handleOAuthCallback(code, state)` takes them parsed, and `handleSignInCallback(url)` accepts the same URL inside its callback grammar and answers `SignInMethod.OAUTH`. Each sends `POST auth/oauth/callback` with the flow's PKCE verifier and no `Authorization` header, applies the token (`AuthSuccess` cause `oauthCallback`), and answers `OAuthCallbackResult(user, isNewUser)`; the token is `client.auth.token`.
+
+| Refusal | Thrown | Request sent |
+|---|---|---|
+| `error` on the redirect (`access_denied`, say) | `OAuthSignInError` `PROVIDER_ERROR`, `providerError` set | none |
+| No `code` or no `state` | `OAuthSignInError` `MISSING_CALLBACK_PARAMETERS` | none |
+| A state that is not this client's latest flow, used, or over an hour old | `AuthError` `INVALID_TOKEN` (`TOKEN_EXPIRED` when too old) | none |
+| The server refuses the exchange | `HttpError` with its status and code | one |
+
+**Gotchas:**
+
+- The state is accepted once, from the latest `startOAuthFlow` of this client, within an hour. Starting another flow replaces the pending one, so start the flow once per sign-in attempt.
+- The pending flow is kept in the secure store, so a client created after the app's process was killed finishes it. When the store cannot write it, the flow works in this process only; when the store cannot remove the earlier flow either, `startOAuthFlow` throws `SecureStoreException` and the earlier flow stays pending.
+- An accepted state is spent whatever the exchange answers. After a refusal, start a new flow.
+
+{{/lang}}
 ### Handle the callback (static method — when no client yet)
 
 {{ example: auth/oauth-exchange-code }}
 
+{{#lang kotlin}}
+`JsBaoClient.exchangeOAuthCode(ExchangeOAuthCodeParams(apiUrl, appId, code, state, codeVerifier))` answers the token without a client and keeps no cookie. It does **not** check the state: accept only the state of the flow you started, once and within an hour, and pass that flow's verifier. For a refresh proxy, set `refreshProxyBaseUrl` and `refreshProxyCookieMaxAgeSeconds`.
+
+{{/lang}}
 {{#lang ts}}
 If your app uses a refresh proxy, also pass `refreshProxyBaseUrl` (e.g. `` `${window.location.origin}/proxy` ``) and `refreshProxyCookieMaxAgeSeconds` to `exchangeOAuthCode`.
 
@@ -323,6 +363,12 @@ const { token } = await client.handleOAuthCallback(code, state);
 let token = try await client.handleOAuthCallback(code: code, state: state)
 ```
 {{/lang}}
+{{#lang kotlin}}
+```kotlin
+// WRONG — the result carries no token; the client stores it. Read client.auth.token.
+val token = client.auth.handleOAuthRedirect(url).token
+```
+{{/lang}}
 
 ### The API's callback routes
 
@@ -330,7 +376,7 @@ let token = try await client.handleOAuthCallback(code: code, state: state)
 
 A request with no `Sec-Fetch-*` and no `Origin` (native clients, servers) is trusted. Server code that calls these routes for a browser must therefore:
 
-1. Check the browser's request first: validate a single-use OAuth `state` bound to the browser session that started the sign-in (refuse it missing, mismatched or reused), or accept only the app's guarded programmatic exchange, as `refuseUntrustedProxyRequest` in the template's `worker.js` does.
+1. Check the browser's request first: validate a single-use OAuth `state` bound to the browser session that started the sign-in (refuse it missing, mismatched or reused), or accept only the app's own requests, as the auth proxy module (`createAuthProxy` from `js-bao-wss-client/auth-proxy`) does.
 2. Then call the route from server code. A server-to-server request carries no browser `Sec-Fetch-*` or `Origin`.
 
 Removing the browser's headers alone is not a fix. Without step 1 it hides the navigation from the API and leaves the sign-in open to login-CSRF: an attacker's callback link signs the user in to the attacker's account.
@@ -408,6 +454,23 @@ Email sign-in resolves by the submitted email. Passkeys belong to the account th
 
 ---
 
+{{#lang kotlin}}
+## Passkeys
+
+`client.auth.signInWithPasskey` and `client.auth.registerPasskey` each run a whole passkey ceremony through a `CredentialPrompt`. On Android pass `CredentialManagerPrompt(activity)`, a new one per call, with the Activity the user is on.
+
+{{ example: auth/passkey-credential-manager }}
+
+- **Sign in** works without a session and ends signed in as the passkey's user (`AuthSuccess` with cause `passkeyAuth`). `preferImmediatelyAvailableCredentials = true` fails at once on a device with no passkey rather than offering another device.
+- **Register** adds a passkey to the signed-in user, so sign in by another method first. `deviceName` labels it; `inviteToken` accepts that invitation in the same call.
+- **Relying party:** name it with `AuthConfig(passkeyRpId = ...)` for the whole client, or `rpId` on one call. It must be a key of the app's `[auth.passkeys]`, list the app's signing-certificate hash in `androidCertHashes`, and serve an `assetlinks.json` naming the app. An unconfigured one fails with `PASSKEY_RP_NOT_CONFIGURED`.
+- **Errors:** a dismissed sheet throws `CredentialError` with `CredentialErrorKind.CANCELLED`; a passkey the server refuses throws `HttpError`; offline, both calls throw `JsBaoError` with `OFFLINE` before the prompt is shown.
+
+Gate the UI on `getAuthConfig()`'s `hasPasskey` rather than catching a failure.
+
+---
+
+{{/lang}}
 {{#lang ts}}
 ## Passkeys
 
@@ -571,6 +634,9 @@ These are the canonical events.
 {{#lang ts}}
 `auth-failed` and `auth:onlineAuthRequired` are the ones most apps must handle. Register handlers with `client.on(...)`:
 {{/lang}}
+{{#lang kotlin}}
+`AuthFailed`, `AuthOnlineRequired` and `AuthStateChanged` are the ones most apps must handle. `AuthOnlineRequired` means the app went online with no session and none could be restored; the client is back in `NetworkMode.OFFLINE` with reason `onlineAuthRequired`:
+{{/lang}}
 {{#lang swift}}
 `authFailed` and `authState` are the ones most apps must handle. Each event has exactly one payload type that names it, so `client.stream(for: AuthFailedEvent.self)` (an `AsyncStream`, for a `for await` loop in a `.task`) or `client.observeOnMainActor(AuthFailedEvent.self) { ... }` (a main-actor callback, returning an `EventSubscription` to hold for as long as you want the handler live) resolves the subscription with no separate event argument:
 {{/lang}}
@@ -599,30 +665,9 @@ await client.signInWithGoogle();
 
 ---
 
-## Per-App User Disable
+## Disabled Users
 
-Admins can disable a user's access to a single app without deleting their global user account. The `AppUser` record carries:
-
-| Field | Meaning |
-|---|---|
-| `status` | `"active"` or `"disabled"`. Missing/null is treated as `"active"`. |
-| `disabledAt` | Timestamp the user was disabled. |
-| `disabledBy` | `adminId` that performed the disable. |
-
-When `status === "disabled"`:
-
-- Every auth-completion endpoint (OAuth callback, magic-link verify, OTP verify, and any other sign-in path) rejects with `AUTH_USER_DISABLED` before issuing tokens.
-- The user's open WebSocket connections are force-disconnected by the server's connection layer.
-- Existing access tokens are revoked; in-flight task runs the user started are terminated.
-
-Admin endpoints (admin token required):
-
-```http
-PUT /admin/api/apps/{appId}/users/{userId}/disable
-PUT /admin/api/apps/{appId}/users/{userId}/enable
-```
-
-The admin console exposes the same toggles. App code does not need to special-case disabled users — the platform rejects them before they get an authenticated session. Make sure error UIs render `AUTH_USER_DISABLED` differently from generic auth errors so the user knows to contact an admin.
+A user a console admin has disabled for the app is refused by every sign-in method (OAuth callback, email code or link, passkey) with `AUTH_USER_DISABLED`, before any token is issued. App code does not need to special-case disabled users: they never get an authenticated session. Render `AUTH_USER_DISABLED` differently from generic auth errors so the user knows to contact an admin. Disabling and enabling a user, and what a disable revokes, are in the Users and Groups guide ([Looking up users](AGENT_GUIDE_TO_PRIMITIVE_USERS_AND_GROUPS.md#looking-up-users)).
 
 ---
 
@@ -659,7 +704,7 @@ let sub = try client.db3.subscribe(id)  // before try await client.waitForAuthRe
 
 ## Headless Sign-In (Access Token)
 
-A Node script, cron job or CI step signs in with an app access token (`prim_…`) passed as `token` — no browser, no password, no refresh cookie. Mint it for the user the job runs as with `primitive tokens create --name <name> --user <userId>` and keep it in a secret. `--ttl <duration>` (`m`/`h`/`d`/`w`/`mo`/`y`) sets an expiry; without it the token never expires. `primitive tokens list` and `primitive tokens revoke <token-id>` manage existing tokens.
+A Node script, cron job or CI step signs in with an app access token (`prim_…`) passed as `token` — no browser, no password, no refresh cookie. Mint it for the user the job runs as with `primitive tokens create --name <name> --user <userId|email>` and keep it in a secret. `--ttl <duration>` (`m`/`h`/`d`/`w`/`mo`/`y`) sets an expiry; without it the token never expires. `primitive tokens list --user <userId|email>` and `primitive tokens revoke <token-id>` manage existing tokens. All three take the `admin` scope, so ask the user to run `primitive login --step-up --scope admin` first.
 
 {{ example: auth/access-token-sign-in }}
 
@@ -701,7 +746,7 @@ const client = await initializeClient({
 
 `baseUrl` must be a same-origin worker that forwards `/auth/*` and `/oauth/callback` to `/app/:appId/api/auth/*`. When configured, `magicLinkVerify`, `otpVerify`, `handleOAuthCallback`, `logout`, and the OAuth-code static helper all route through the proxy.
 
-The proxy sets the session cookie, so it must answer only the app's own pages. The template's `worker.js` forwards a request only when `Sec-Fetch-Site` is `same-origin` and it is not a navigation (`Sec-Fetch-Mode` not `navigate`, `Sec-Fetch-Dest` not `document`). Without Fetch Metadata it refuses a foreign `Origin`, and forwards a `GET` to `oauth/callback` only with the header `X-Js-Bao-OAuth-Exchange: 1`, which the client sends. Anything else gets `403` and is not forwarded. A hand-written proxy must apply the same rule; keep a copied `worker.js` in step with the template's.
+The proxy sets the session cookie, so it must answer only the app's own pages: forward a request only when `Sec-Fetch-Site` is `same-origin` and it is not a navigation (`Sec-Fetch-Mode` not `navigate`, `Sec-Fetch-Dest` not `document`). Without Fetch Metadata it refuses a foreign `Origin`, and forwards a `GET` to `oauth/callback` only with the header `X-Js-Bao-OAuth-Exchange: 1`, which the client sends. Anything else gets `403` and is not forwarded. The auth proxy module (`createAuthProxy` from `js-bao-wss-client/auth-proxy`, which Primitive hosting and the template's `deploy-examples/cloudflare/` Worker mount) forwards only requests whose `Sec-Fetch-Site` is `same-origin`, or, without Fetch Metadata, whose `Origin` is its own.
 {{/lang}}
 {{#lang swift}}
 Call `waitForAuthBootstrap()` before checking sign-in state. It restores a usable persisted session or attempts a cookie-based refresh. `storageKeyPrefix` separates stored sessions; `authPersistenceInfo` reports the persistence mode and prefix.
@@ -714,6 +759,151 @@ Call `waitForAuthBootstrap()` before checking sign-in state. It restores a usabl
 {{/lang}}
 
 ---
+
+## Offline Grants
+
+While a user is signed in and online, `enableOfflineAccess` stores an offline grant for them on the device. Later, with no network, `unlockOffline` signs that user in from the grant without a token: their user ID is set and their local data opens. A grant lasts `ttlDays` days (1 to 30, default 14).
+
+{{ example: auth/offline-grant }}
+
+{{#lang ts}}
+- **Enabling** needs a browser and a client that is not in `offline` mode; it throws otherwise. It emits `offlineAuth:enabled`.
+- **Unlocking** answers `false` when no usable grant is stored. On success it emits `offlineAuth:unlocked` and pins `networkMode` to `offline` until the network returns.
+- **Managing the grant:** `getOfflineGrantStatus()` answers `{ available, expiresAt, daysLeft, method }`, `renewOfflineGrantOnline()` replaces the grant while online, and `revokeOfflineGrant()` or `logout({ revokeOffline: true })` removes it.
+
+### Protecting the grant
+
+`enableOfflineAccess({ allowPinFallback: true, pinProvider })` stores a grant that only the user's PIN unlocks; nothing about the user is stored readable without it. The app shows its own PIN screen and answers the PIN from `pinProvider`: once when the grant is stored, before the request, and once per unlock. With no network, `unlockOffline(pinProvider)` then makes that user the client's, and `getOfflineGrantStatus().method` is `"pin"`.
+
+{{ example: auth/offline-grant-protection }}
+
+- **No PIN:** with no `pinProvider`, or one that answers `""`, `enableOfflineAccess` sends no request, stores nothing and returns `{ enabled: false, reason: "pin_required" }`.
+- **Launch:** a PIN grant is never unlocked at launch; call `unlockOffline(pinProvider)` from your PIN screen.
+- **Renewal:** `renewOfflineGrantOnline(pinProvider)` needs the PIN the grant was stored with, and keeps it.
+- **Refusals:** `unlockOffline` returns `false`, emits `offlineAuth:failed` with one of these reasons and leaves the grant stored:
+
+| `reason` | When | What the app does |
+|---|---|---|
+| `pin_required` | A PIN grant and no PIN provider | Pass a PIN provider |
+| `pin_incorrect` | A wrong or empty PIN | Ask for the PIN again |
+| `invalid_grant` | The stored grant cannot be read | Ask the user to sign in online and enable offline access again |
+| `expired` | The grant's expiry has passed | Ask the user to sign in online and enable offline access again |
+| `interrupted` | A sign-out, a new token or a change of the stored grant came while the PIN was asked | Call `unlockOffline(pinProvider)` again if the user still wants to |
+{{/lang}}
+{{#lang swift}}
+- **Enabling** throws `JsBaoError` `.invalidArgument` in `.offline` mode. `EnableOfflineAccessOptions(preferBiometric: true)` stores the grant behind Face ID / Touch ID, which `unlockOffline()` then asks for.
+- **Unlocking** behaves as described under [Offline Launch](#offline-launch).
+- **Managing the grant:** `client.auth.offlineGrantStatus` answers its availability, expiry and method, `renewOfflineGrant(options:)` replaces the grant while online, and `revokeOfflineGrant()` removes it.
+
+### Protecting the grant
+
+`enableOfflineAccess(options: EnableOfflineAccessOptions(allowPinFallback: true, pinProvider: ...))` stores a grant that only the user's PIN unlocks; nothing about the user is stored readable without it. The app shows its own PIN screen and answers the PIN from `pinProvider`: once when the grant is stored, before the request, and once per unlock. With no network, `unlockOffline(pinProvider:)` then makes that user the client's, as `unlockOffline()` does for any other grant, with `offlineIdentity?.method` `"pin"`.
+
+{{ example: auth/offline-grant-protection }}
+
+- **No PIN:** with no `pinProvider`, or one that answers `""`, `enableOfflineAccess` sends no request, stores nothing and returns `EnableOfflineAccessResult(enabled: false, reason: "pin_required")`.
+- **Renewal:** `renewOfflineGrant(options:)` keeps the PIN protection: without `allowPinFallback` and a `pinProvider` it returns `false` and keeps the stored grant; with them it stores the new grant under the PIN the provider answers.
+- **Refusals:** `unlockOffline(pinProvider:)` and `unlockOffline()` return `false`, emit `OfflineAuthFailedEvent` with one of these reasons and leave the grant stored:
+
+| `reason` | When | What the app does |
+|---|---|---|
+| `pin_required` | A PIN grant and no PIN provider | Pass a PIN provider |
+| `pin_incorrect` | A wrong or empty PIN | Ask for the PIN again |
+| `invalid_grant` | The stored grant cannot be read | Ask the user to sign in online and enable offline access again |
+| `expired` | The grant's expiry has passed | Ask the user to sign in online and enable offline access again |
+| `interrupted` | A sign-out, a new token or a change of the stored grant came while the PIN was asked | Call `unlockOffline(pinProvider:)` again if the user still wants to |
+| `pin_unverified` | A `pin` grant stored without PIN protection; it never unlocks | Ask the user to sign in online and enable offline access again |
+{{/lang}}
+{{#lang kotlin}}
+After `unlockOffline()` answers `true`, `userId` is set, `networkMode` is `OFFLINE`, and the user's stored documents and db3 copies open. The default grant is `signed`: the secure store seals it, and it unlocks with no prompt.
+
+### Protecting the grant
+
+Pass `preferBiometric = true` to store a grant that only the system biometric prompt unlocks (its `method` is `largeBlob`); enabling shows no prompt. Add `allowPinFallback = true` and a `pinProvider` so that, where no strong biometric is enrolled, the grant is protected by a PIN instead (`method` is `pin`). The app shows its own PIN screen and answers the PIN from `pinProvider`: once when the grant is stored, and once per unlock. To unlock, pass what opens the stored grant: `UnlockOfflineOptions(biometric = BiometricPromptUnlock(activity, title, cancelLabel), pinProvider = { ... })`. The prompt is shown over the Activity the user is on.
+
+{{ example: auth/offline-grant-protection }}
+
+- **PIN only:** `allowPinFallback = true` without `preferBiometric` always stores a PIN grant.
+- **No protection available:** with `preferBiometric = true`, no strong biometric and no PIN fallback, `enableOfflineAccess` answers `enabled = false` with `reason = "biometric_unavailable"`. It sends no request and leaves a stored grant as it was.
+- **Invalid PIN setup:** `allowPinFallback = true` with no `pinProvider`, or a provider that answers an empty PIN, throws `JsBaoError` with `INVALID_ARGUMENT` before any request. An exception your provider throws reaches the caller.
+- **Wrong PINs:** a wrong PIN keeps the grant. The 10th wrong PIN in a row removes it; the right PIN resets the count.
+- **Refusals:** `unlockOffline` answers `false` and emits `JsBaoEvent.OfflineAuthFailed` with one of these reasons:
+
+| `reason` | When | What the app does |
+|---|---|---|
+| `biometric_required` | A biometric grant and no `UnlockOfflineOptions.biometric` | Pass a `BiometricPromptUnlock` |
+| `biometric_cancelled` | The user dismissed the prompt; the grant is kept | Offer to try again |
+| `biometric_invalidated` | A new enrolment, or removing the lock screen, invalidated the key; the grant is removed | Ask the user to sign in online again |
+| `biometric_failed` | Any other prompt failure, such as a lockout; the grant is kept | Offer to try again later |
+| `pin_required` | A PIN grant and no `UnlockOfflineOptions.pinProvider` | Pass a `pinProvider` |
+| `pin_incorrect` | The PIN was wrong; the grant is kept | Ask for the PIN again |
+| `pin_locked` | The 10th wrong PIN in a row; the grant is removed | Ask the user to sign in online again |
+| `interrupted` | A logout, a revoke, a renewal or another unlock ran while the prompt showed or the PIN was asked; nothing changed | Call `unlockOffline` again if the user still wants to |
+| `expired`, `app_mismatch`, `user_mismatch` | Checked before the prompt or PIN, and the expiry again after it | Sign in online |
+
+### Retention on sign-out
+
+`retention = OfflineRetentionOptions(preserveOnSignOut = ...)` decides what a sign-out does to the stored grant. The policy is stored with the grant, so it also holds after a restart:
+
+- `false`: every `logout()` removes the grant and emits `OfflineAuthRevoked`.
+- `true`, or no `retention`: a plain `logout()` keeps the grant, so the user can unlock offline afterwards without going online. A protected grant still asks for the biometric or the PIN.
+- `logout(LogoutOptions(revokeOffline = true))` and `revokeOfflineGrant()` remove the grant whatever the policy, with no prompt.
+
+### Renewal
+
+`renewOfflineGrant()` never stores weaker protection than the stored grant of the same user:
+
+- A biometric grant stays biometric, re-sealed with no prompt. Where biometrics can no longer be used, it becomes a PIN grant if you pass `allowPinFallback` and a `pinProvider`; otherwise it answers `false` and keeps the stored grant.
+- A PIN grant needs `allowPinFallback = true` and a `pinProvider`, and is stored under the PIN it answers. Without them, the renewal throws `INVALID_ARGUMENT` and keeps the stored grant.
+- A renewal with no `retention` keeps the stored policy; one with a `retention` replaces it.
+
+**Gotchas**
+
+- **The protection gates the unlock, not the data.** It decides who can become the client's user offline and keeps the grant's email and name sealed. It does not encrypt the user's local documents or db3 copies.
+- **Don't count on a new fingerprint enrolment to remove the grant.** The client asks the Android Keystore to invalidate the key when a biometric is enrolled (`setInvalidatedByBiometricEnrollment(true)`), but that has not been verified on a device. If enrolling a new fingerprint must end offline access in your app, call `revokeOfflineGrant()` yourself when you detect it.
+- **Pass a new `BiometricPromptUnlock` with the current Activity on each unlock.** The prompt needs a screen; cancelling the coroutine that called `unlockOffline` dismisses it and changes nothing.
+- **Renew a PIN grant with the same options you enabled it with.** A renewal timer that calls `renewOfflineGrant()` with no options fails with `INVALID_ARGUMENT` for a PIN grant.
+
+---
+{{/lang}}
+
+{{#lang ts}}
+
+## Offline Launch
+
+A launch that can't reach the server, or with `navigator.onLine` false, starts as the user who last signed in on the device, with no token, whether or not `persistJwtInStorage` is on. `initializeClient` resolves, `getUserId()` answers that user, `isAuthenticated()` is true, and the user's local stores and stored databases are bound and readable. `getAuthState().offline` and the `auth:state` payload's `offline` are true while a user is known and no token is held.
+
+{{ example: auth/offline-launch }}
+
+- **Who is resumed:** only the last user signed in on the device. With `autoUnlockOfflineOnInit` (default `true`) the launch unlocks that user's own stored offline grant (`offlineAuth:unlocked` fires); a grant for another user is ignored. With no usable grant, or the option `false`, the user is resumed from the device's record when they were online within the past 7 days; otherwise the launch is signed out.
+- **Protected grants:** a `pin` or `largeBlob` grant is the only way in for its user. A `pin` grant is never unlocked at launch (no PIN to ask for), so the launch is signed out.
+- **Reconnect:** when the server is reachable, the client refreshes as the same user: `auth-success` and `auth:state` (`offline: false`) fire, the socket connects, and no database is released, so writes made offline are sent.
+- **Ending it:** only a refresh answered 401, `logout()` or `setToken(null)`. The 401 emits one `auth-failed` and an unauthenticated `auth:state`. Afterwards no offline launch resumes that user or unlocks their grant by itself until a token is applied again; an explicit `unlockOffline()` still works.
+
+**Watch out when gating the sign-in screen:** gate it on `authenticated`, not on holding a token, and don't send the user to sign-in on a network error. Read `offline` to show that the app is working from the device's data.
+
+---
+{{/lang}}
+{{#lang swift}}
+
+## Offline Launch
+
+A launch whose session refresh can't reach the server starts as the user who last signed in on the device, with no token, whether or not `persistJwtInStorage` is on. `userId` is set, `isAuthenticated()` and `authState.authenticated` are true, and the user's storage and stored db3s are bound and readable once `waitForStorageReady(timeout:)` returns. `authState.offline` and `AuthStateEvent.offline` are true while a user is known and no token is held.
+
+{{ example: auth/offline-launch }}
+
+- **Who is resumed:** only the last user signed in on the device. With `JsBaoClientOptions(autoUnlockOfflineOnInit:)` at its default `true`, the launch unlocks that user's own stored offline grant (`OfflineAuthUnlockedEvent`, `offlineIdentity?.method` `"signed"`; a biometric grant asks for Face ID / Touch ID). With no usable grant, or the option `false`, the user is resumed from the device's record (`method: "lastUser"`) when they were online within the past 7 days; otherwise the launch is signed out.
+- **Reconnect:** when the server is reachable, the client refreshes as the same user: `AuthSuccessEvent` and an `AuthStateEvent` with `offline` false fire, the socket connects, and no db3 is released, so writes made offline are sent.
+- **Ending it:** only a refresh answered 401, or `logout()`. The 401 emits `AuthFailedEvent` and an unauthenticated `AuthStateEvent`. Afterwards no offline launch resumes that user or unlocks their grant by itself until they sign in again; an explicit `unlockOffline()` still works.
+- **`unlockOffline()`:** makes `isAuthenticated()` true and binds the user's storage and db3s before it returns. It pins `networkMode` to `.offline` until reachability returns, then puts back the mode it replaced, unless the app called `setNetworkMode` in between.
+
+**Watch out when implementing offline launch:**
+
+- **Gate the sign-in screen on `authenticated`, not on holding a token.** Use `client.auth.token != nil` only where a token itself is needed, and read `offline` to show that the app is working from the device's data.
+- **A PIN grant is never unlocked at launch.** The launch with a PIN-protected grant is signed out; call `unlockOffline(pinProvider:)` from your PIN screen.
+
+---
+{{/lang}}
 
 ## Logout
 
@@ -903,7 +1093,7 @@ Every user listing marks these accounts with `testUser: true` and filters them w
 
 **Invite-only apps: pre-create the member.** A fresh derived address on an invite-only app is gated at the email step (`INVITATION_REQUIRED` / `ADDED_TO_WAITLIST`) before any code is accepted. For CI, skip the invitation flow: `primitive users create <base>+primitivetest-<x>@<domain>` adds the membership directly (no invitation email), and the OTP sign-in with `"000000"` then proceeds as an existing member (the response's `isNewUser` is `false` — pre-created members can't exercise new-user flows).
 
-**Entitlement-gated features: grant via a property write.** When features key off a [user property](AGENT_GUIDE_TO_PRIMITIVE_USER_PROPERTIES.md) (subscription tier, feature flags), an app owner or admin sets the test user's state directly — `primitive users set-properties <userId> --data '{...}'`.
+**Entitlement-gated features: grant via a property write.** When features key off a [user property](AGENT_GUIDE_TO_PRIMITIVE_USER_PROPERTIES.md) (subscription tier, feature flags), a console admin sets the test user's state directly — `primitive users set-properties <userId> --data '{...}'`.
 
 **Don't use this in production user flows.**
 
@@ -931,4 +1121,8 @@ The `email-sign-in` email is one of the transactional types Primitive sends; ove
 {{#lang swift}}
 - **Do not clear the session after a transport failure.** Retry transient failures; request sign-in again when the server rejects refresh credentials.
 - **Returning Apple identities need explicit invitation acceptance.** Call `invitations.accept` after sign-in when carrying a pending token.
+{{/lang}}
+{{#lang kotlin}}
+- **Going online with no session ends offline.** `goOnline()` or `setNetworkMode(NetworkMode.ONLINE)` with no session the client can restore raises `AuthOnlineRequired` (after an `AuthFailed` with reason `networkMode:online` when the server refused the session) and sets `NetworkMode.OFFLINE`. Sign the user in with an email code or link, then call `goOnline()` again.
+- **Passkey and Google sign-in are refused offline.** After `AuthOnlineRequired`, call `setNetworkMode(NetworkMode.AUTO)` before offering them.
 {{/lang}}

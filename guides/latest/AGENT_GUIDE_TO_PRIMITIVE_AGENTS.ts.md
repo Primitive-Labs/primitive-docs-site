@@ -253,28 +253,38 @@ type = "number"
 import { allowCallers, assertTrigger, defineFunction, requireSignedIn } from "primitive-functions";
 
 export default defineFunction({
-  input: [],
+  input: ["month"],
   // the gate checks the turn's initiator; household membership is the body's own check below
   authorize: allowCallers({ agents: true, users: requireSignedIn() }),
-  handler: async (_input, ctx) => {
+  handler: async (input: { month?: string }, ctx) => {
     assertTrigger(ctx, "tool"); // refuses any other trigger
     const { householdId } = ctx.tool.variables as { householdId: string };
 
     await assertHouseholdMember(ctx.user.userId, householdId); // check rights FIRST
 
-    return await loadCashflow(householdId);
+    // "This month" in the member's timezone when the call came from a session; UTC otherwise
+    const timezone = ctx.tool.source === "session" ? ctx.tool.session.timezone ?? "UTC" : "UTC";
+    return await loadCashflow(householdId, input.month ?? currentMonth(timezone));
   },
 });
 ```
 
-`ctx.tool` fields: `sessionId`, `turnId`, `callId` (stable across retries — use it as an
-idempotency key), `toolName`, `ownerUserId`, `members: { viewerUserIds,
-participantUserIds }`, `variables` (grant nothing by themselves), `timezone` and `locale`
-(what the turn's send carried — the prompt's `turn.timezone`/`turn.locale`; `null` when
-absent), `context` (the turn's validated turn context — the prompt's `turn.*`; `null` when the
-turn carried none), and `attachArtifact(value)` — an app-only value on the call the model never sees; a client reads
-it with `view.artifact` (see "Read a call's artifact"). Over 4 MiB it is refused
-`AGENT_ARTIFACT_TOO_LARGE`.
+`ctx.tool` fields, every call: `callId` (session call: stable across retries — use it as an
+idempotency key; MCP call: new for each request, so an assistant's retry is a new call and it
+is not an idempotency key), `toolName`, `variables` (session call: the session's; MCP call: the
+connection's, fixed when the connection was created; they grant nothing by themselves),
+and `attachArtifact(value)` — an app-only value on the call the model never sees (session call:
+a client reads it with `view.artifact`, see "Read a call's artifact", and over 4 MiB it is
+refused `AGENT_ARTIFACT_TOO_LARGE`; MCP call: it comes back in the call's result, under a 1 MiB
+limit shared with the function's output). Plus `source`
+(beta) — `"session"` for a call an agent turn made in your app, `"mcp"`
+for a call an outside assistant made over an MCP connection ("Marking a tool for MCP", below)
+— and, present only when `source` is `"session"`, `session`: `sessionId`, `turnId`,
+`ownerUserId`, `members: { viewerUserIds, participantUserIds }`, `context` (the turn's
+validated turn context — the prompt's `turn.*`; `null` when the turn carried none), and
+`timezone`/`locale` (what the turn's send carried — the prompt's `turn.timezone`/
+`turn.locale`; `null` when absent). Check `source` before reading `session` — the push
+typecheck refuses `ctx.tool.session.*` without it.
 
 A `task` tool is the same function, started durably instead of synchronously — same
 `ctx.tool`, same first-line check:
@@ -319,6 +329,120 @@ export default defineFunction({
 });
 ```
 
+### Marking a tool for MCP (beta)
+
+`mcp = true` on a `[[prompt.agent.tools]]` entry marks a request server tool (`function =
+"<key>"`, `invoke = "request"`) so an outside AI assistant, connected to the app by a member,
+may call it; a client tool, a presentation, a task tool (`invoke = "task"`) and an
+`approval = true` tool cannot be marked, and neither can a function with no `authorize` in its
+active version. Declare `[prompt.agent.mcp]` on the agent with at least one scope; every
+marked tool names one, and an agent that declares no scopes exposes no tool:
+
+```toml
+# primitive/dev/prompts/advisor.toml — add this block
+[prompt.agent.mcp]
+instructions = "Read this household's cashflow."
+consentUrl = "https://app.example.com/connect-assistant"
+
+[[prompt.agent.mcp.scopes]]
+name = "cashflow:read"
+description = "See the household's monthly income and spending."
+```
+
+```toml
+# the get_cashflow entry declared above, now marked for MCP — not a new entry; names are unique
+[[prompt.agent.tools]]
+name = "get_cashflow"
+description = "Monthly income and spending for the household."
+function = "cashflow"
+invoke = "request"
+mcp = true
+scope = "cashflow:read"
+```
+
+`[[prompt.agent.mcp.scopes]]` (at most 32) each declare `name` (`[A-Za-z0-9_.:-]{1,64}`,
+unique) and a required `description`, the sentence a member reads granting it. A marked
+tool's `scope` is required and names one declared scope; a connection lists and calls the tool
+only when it was granted that scope. `scope` is refused on an unmarked tool. `instructions`
+and `consentUrl` are optional: `instructions` (at most 4,000 characters) is read by the
+outside assistant; `consentUrl` is an absolute `https` URL (`http` accepted only on
+`localhost`/`127.0.0.1`, for local dev), no fragment, user name or password, on an origin the
+app's `allowedOrigins` setting lists.
+
+Push refuses: the mark with no `[prompt.agent.mcp]` block; the mark on a client tool, a
+presentation, a task tool or an `approval = true` tool; the mark on a function with no
+`authorize`; a marked tool with no `scope`; a `scope` the agent does not declare; and a
+`consentUrl` whose origin `allowedOrigins` does not list.
+
+A marked tool's function is the same function, run the same way — `assertTrigger(ctx, "tool")`
+first, then the rights check — except that, called by an outside assistant: `ctx.tool.source`
+is `"mcp"` and `ctx.tool.session` is absent, as the `cashflow` handler above already checks;
+`callId` is new per request instead of stable across retries; `variables` are the connection's,
+fixed when the connection was created, instead of the session's; and `attachArtifact()` returns
+its value in the call's result instead of onto a session's artifact.
+
+`authorize` never sees `ctx.tool.variables`. A scope only narrows which marked tools a
+connection may call — confining what data a call returns is still the handler's own rights
+check, right after `assertTrigger`, exactly as for a session call.
+
+### Connecting an assistant to the endpoint (beta)
+
+Each active agent with a `[prompt.agent.mcp]` block has one MCP endpoint,
+`/app/{appId}/mcp/{agentKey}` on the API host, stateless streamable HTTP: `initialize` returns
+`instructions`, `tools/list` returns the marked tools within the connection's granted scopes,
+`tools/call` runs one. Live only while the agent is active and declares `[prompt.agent.mcp]`;
+with no marked tool, `tools/list` returns an empty list. An inactive agent's endpoint answers
+404 and keeps its connections.
+
+Mint a connection for a test member with the CLI, then paste its endpoint URL and
+`Authorization` header into a client that accepts one (e.g. Claude Code):
+
+```bash
+primitive login --step-up --scope admin   # an admin session holding the admin scope
+primitive mcp connections create --user ada@example.com --agent advisor \
+  --scopes cashflow:read --vars '{"householdId":"h1"}'
+```
+
+The token is shown once, beside the endpoint URL. Add it to Claude Code as an HTTP MCP server:
+
+```bash
+claude mcp add --transport http advisor <endpoint-url> --header "Authorization: Bearer <token>"
+```
+
+`--scopes` left out still creates the connection, with a warning that it can list and call no
+tool; naming a scope the agent does not declare is refused, `400` `MCP_SCOPE_NOT_DECLARED`.
+`--ttl` sets its life, one minute to 30 days, 24 hours by default; it has no refresh token, so
+reconnect with a fresh `create` once it expires. `primitive mcp connections list` reads a
+member's live connections by user; `revoke` ends one by its connection id.
+
+Limits, each counted by clock minute (not a rolling 60 s, so a burst across a minute boundary
+can exceed 60 on a connection, or 120 for a member, within 60 s); at 20 or more the platform's
+rate counter takes slots a few at a time, so a call can be refused slightly before the limit,
+never after:
+
+| Limit | Answer |
+| --- | --- |
+| 60 `tools/call`/min per connection | 429 `MCP_CONNECTION_RATE_LIMITED` |
+| 120 `tools/call`/min per member per app, across connections | 429 `MCP_MEMBER_RATE_LIMITED` |
+| 20 live connections per member per app | 21st `create` refused |
+| A tool outside the connection's granted scopes | 403 `MCP_INSUFFICIENT_SCOPE`, before any app code runs |
+
+A connection spends its own slot before its member's; neither is returned once spent. Slots
+already leased keep admitting through an outage; a counter that cannot be reached for a new
+lease refuses the call `503` `MCP_RATE_UNAVAILABLE` rather than running it unmetered.
+
+Lifecycle, each refusing the connection from its next request: revoked (`mcp connections revoke
+<connection-id>`) for good; member disabled (refused while disabled, works again re-enabled);
+member removed from the app (for good); agent made inactive (the endpoint 404s; works again once
+enabled); agent archived (the endpoint 404s for good — an archived prompt cannot be enabled
+again); agent deleted (for good, a
+connection is bound to the agent's id); a granted scope no longer declared (refused for that
+scope at once, works again if re-declared — no push rewrites a connection); the connection's
+variables no longer validating against the agent's current input schema (`403`
+`MCP_CONNECTION_VARIABLES_INVALID`, reconnect — a new connection validates its variables again);
+unused 90 days (no longer live). A marked tool whose function loses `authorize` is hidden from
+`tools/list` and refused in `tools/call`; function push itself gains no refusal for it.
+
 ## Turn context and events
 
 `turnContext.function` runs as the turn's initiator (`ctx.trigger.kind === "context"`) with
@@ -353,10 +477,20 @@ export default defineFunction({
 
 Declared `events` are recorded by a member (`POST .../events`, `authorKind: "user"`) or
 `ctx.agents.recordEvent(sessionId, event)` from a function the member invoked (`authorKind:
-"app"`). An event never starts a turn; it reaches the model in a later turn's history, in
-arrival order. Identify an event by its `kind`, not by `authorKind` — either path can record
-the same kind. A repeated `eventId` with the same payload records nothing further; a
-different payload is refused.
+"app"`). An event reaches the model in a later turn's history, in arrival order. Identify an
+event by its `kind`, not by `authorKind` — either path can record the same kind. A repeated
+`eventId` with the same payload records nothing further; a different payload is refused.
+
+A member's client passes `startTurn: true` to have the event take the agent's next turn as
+its input, run as that member, with no message sent (the client example below shows it).
+The answer adds `turnId` (null while it waits) and `queued`: idle, the turn starts at once;
+behind a running or paused turn, the event waits in the member's queue entry. `context`,
+`timezone` and `locale` ride beside it as on a send, and are refused without it.
+
+- `startTurn` from `ctx.agents.recordEvent`, or from a console admin naming another
+  member with `userId`, is refused `AGENT_EVENT_INVALID` (`details.field: "startTurn"`).
+- A turn-starting event spends the send's rate limits (30 a minute per session, 120 per user,
+  shared with messages) as well as the event limits.
 
 ## Limits and history
 
@@ -422,7 +556,7 @@ the create; `createTotalMs` stops at the rows written, so it is slightly under `
 
 The owner is `userId`, else the invoking user. `createSession` works from any kind of run:
 one with no caller (cron, a webhook) must pass `userId` (`FUNCTION_SUBJECT_REQUIRED`), and
-naming another member needs a run with no caller, one an app owner or admin invoked, or a
+naming another member needs a run with no caller, or a
 function declaring `users:actAsAny`. A
 tool, context or history function, and anything it starts, acts only for the turn's
 initiator (`SUBJECT_USER_FORBIDDEN`). The function's `authorize` method is the entire
@@ -472,7 +606,7 @@ session they have never marked is unread. Mark it read when the user opens it:
 
 The mark is the user's own and is stored on the server, so the dot clears in `list()` and
 `get()` on every device; `get()` answers the caller's own `hasUnread` and `lastReadAt`. The
-owner, participants and viewers may mark a session read; an app owner or admin who is not in
+owner, participants and viewers may mark a session read; a console admin who is not in
 it is refused `AGENT_SESSION_MEMBER_ONLY`.
 
 ### Keeping a session list live
@@ -681,12 +815,15 @@ still answers.
 The handler's `signal` aborts when the view closes; no answer is sent after `close()`.
 
 
+
 ```typescript
-  await view.recordEvent({
+  const recorded = await view.recordEvent({
     kind: "applied",
     refersTo: callId,
     data: { appliedAt: new Date().toISOString() },
+    startTurn: true,
   });
+  // recorded.turnId names the turn it started; null while it waits (recorded.queued).
 ```
 
 ```typescript
@@ -699,6 +836,7 @@ id is refused `AGENT_TURN_STALE`).
 `view.uiMessages()` converts the window to AI SDK v7 `UIMessage`s (no `ai` runtime
 dependency; it targets the structural types). Platform-only fields ride in `metadata` and
 `metadata.parts[i]`; pending sends append as `metadata.pending`; an unmappable part throws.
+
 
 
 A message sent while a turn runs queues; one from the owner or whoever `answeredBy` allows,
@@ -802,19 +940,17 @@ primitive agent-sessions delete <session-id>
 ```
 
 Every command takes the session ID alone and answers as the signed-in user: a member reads
-their own sessions, app owners and admins any — except that `transcript`, `steps` and
-`artifacts` read the rows under the session's own permissions, so a tenant-side app
-owner or admin outside the session is refused them (403); a
-console admin of the app reads them. `list` marks the listed user's unread sessions
+their own sessions, a console admin any. `transcript`, `steps` and `artifacts` are read by
+every member of the session and by a console admin of the app, whether or not the admin is
+in the session's roster. `list` marks the listed user's unread sessions
 with `•` in its `UNREAD` column. `transcript` prints one page of messages (`--limit`,
 `--cursor`) with every part; under `--json` each message carries a `parts` array and JSON
 columns (`input`, `output`, `artifact`, `data`) are decoded. `artifacts <session-id>
 <part-id>` prints one tool call's artifact, inline or blob-backed. `upload` (owner and
 participants) prints the blob ID a message's `files` references; `download` reads any session
 file. The pinned system prompt and turn contexts are never in the rows: only `get` shows them,
-to app owners and admins. The CLI has no send/answer/cancel/events/members/rename — those are
-the clients' (a recorded principle-11 deferral). A client signed in as an app
-owner or admin reads the kept turn contexts from `get()`'s `turnContexts`; a member's `get()`
+to a console admin. A client signed in as a console
+admin reads the kept turn contexts from `get()`'s `turnContexts`; a member's `get()`
 never carries them.
 
 ## Error codes
@@ -830,9 +966,9 @@ Every refusal and failure here carries a stable `code` under the standard error 
 | `AGENT_TOOL_ARGUMENTS_INVALID` | A model call's arguments failed the tool's input schema — the model sees this and may retry; it is not thrown at you. |
 | `AGENT_SESSION_PARTICIPANT_ONLY` | A viewer tried to send, upload a file or record an event. |
 | `AGENT_SESSION_ATTACHMENT_NOT_FOUND` | `view.attachments.read`'s blob isn't the session's: absent, or another session's or app's. |
-| `AGENT_SESSION_MEMBER_ONLY` | An app owner or admin who is not in the session tried to mark it read. |
-| `AGENT_SESSION_RATE_LIMITED` | Past the send limit. `details.retryAfter` names the wait in seconds. |
-| `AGENT_SESSION_NOT_FOUND` | The caller is not a member (and not an app owner or admin), or the id doesn't exist. |
+| `AGENT_SESSION_MEMBER_ONLY` | A console admin who is not in the session tried to mark it read. |
+| `AGENT_SESSION_RATE_LIMITED` | Past the send limit (a turn-starting event counts as a send). `details.retryAfter` names the wait in seconds. |
+| `AGENT_SESSION_NOT_FOUND` | The caller is not a member (and not a console admin), or the id doesn't exist. |
 | `AGENT_SESSION_CONTEXT_NOT_ALLOWED` | A send's `context` for an agent with no turn context, or one a `function` fills. |
 | `AGENT_SESSION_CONTEXT_INVALID` | A send's `context` fails `turnContext.schema`, or a required one is missing. `details.errors` lists each path. |
 | `AGENT_CALL_ANSWERED` | A second answer to a call that already has one. |
@@ -874,6 +1010,8 @@ Every refusal and failure here carries a stable `code` under the standard error 
   for another user's sessions uses `list({ userId })` and calls it again to update.
 - Close every watched list and session view when its screen goes away; until then each keeps
   listening, and a `markRead: "while-open"` view keeps marking the session read.
+- `ctx.tool.session` is typed only after `ctx.tool.source === "session"` narrows it — reading
+  it unguarded is a compile error, and it is absent (not an empty object) for an MCP call.
 
 ## Related guides
 

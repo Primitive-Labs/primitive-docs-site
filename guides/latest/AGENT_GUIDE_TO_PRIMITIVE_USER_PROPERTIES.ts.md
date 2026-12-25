@@ -111,7 +111,7 @@ const byConstraint = await ctx.users.getBy("org_employeeNo", { orgId: "org-1", e
 | `members` | any user's row | no |
 | `self-write-members` | any user's row | own row only |
 
-Applies to every app-API route that returns a user (`me.get`/`update`, `users.getBasic`, `getProfiles`, `lookup`), app-admin and console-admin tokens included — `client` governs every session caller the same way. A function dispatch always sees every declared property; `client` doesn't apply there.
+Applies to every app-API route that returns a user (`me.get`/`update`, `users.getBasic`, `getProfiles`, `lookup`), console-admin tokens included — `client` governs every session caller the same way. A function dispatch always sees every declared property; `client` doesn't apply there.
 
 ```typescript
   const me = await client.me.get();
@@ -150,7 +150,7 @@ const invited = await ctx.invitations.getBy("stripeCustomerId", "cus_123"); // p
 
 ## Reporting which metadata categories hold rows
 
-`primitive metadata report user` (beta) starts a report over the app's current members and polls it to a table of each resource metadata category still holding rows on them, its exact row count, and whether its config still exists; `report group` and `report collection` do the same over the app's groups and collections. The report is admin-only (the admin API's `apps/{appId}/users/metadata-report`, with `resourceType` `user`, `group` or `collection` in the start body; `write` to start and `read` to read).
+`primitive metadata report user` (beta; deprecated: use user properties, or a db3 database keyed by the group or collection id) starts a report over the app's current members and polls it to a table of each resource metadata category still holding rows on them, its exact row count, and whether its config still exists; `report group` and `report collection` do the same over the app's groups and collections. The report is admin-only (the admin API's `apps/{appId}/users/metadata-report`, with `resourceType` `user`, `group` or `collection` in the start body; `write` to start and `read` to read).
 
 ```bash
 primitive metadata report user --json             # { status, report: { members, membersWithRows, rows, categories: [{ category, rows, configured }] }, note }

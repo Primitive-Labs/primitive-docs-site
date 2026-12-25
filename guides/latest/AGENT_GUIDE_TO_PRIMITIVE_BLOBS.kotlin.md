@@ -6,6 +6,9 @@ Database blobs are files stored with a database (`db3` in code) and follow its a
 
 A database's blobs are reached through its blob accessor. The database does not need to be subscribed on the device.
 
+```kotlin
+val blobs = client.db3.blobs(db3Id)
+```
 
 ### Upload
 
@@ -107,16 +110,19 @@ Both calls are one request each, are never answered from the device or queued of
 
 ## Overview
 
-Anyone who can read the database can list and download its blobs; anyone who can write it can upload or delete them. A database with sync turned off is read and written only by app admins and server functions, and the same holds for its blobs. Uploaded files queue when offline and downloaded files can be cached locally.
+Anyone who can read the database can list and download its blobs; anyone who can write it can upload or delete them. A database with sync turned off is read and written only by console admins and server functions, and the same holds for its blobs. Uploaded files queue when offline and downloaded files can be cached locally.
 
 ## Uploading
 
 Repeated uploads can reuse the same file content. See **Upload with disposition** above for the full options form. The download endpoint chooses `Content-Disposition` from the `?disposition=` query param (default `attachment`), not from the upload-time value — pass `disposition` explicitly to the download URL when serving inline.
 
+`upload` accepts a `ByteArray`. `retainLocal` on `BlobUploadSourceOptions` (default `true`; set `false` to drop local bytes once the server confirms) controls whether local bytes are kept after upload.
+
+Uploading more than 100 MB to a database blob throws `HttpError` `413`.
 
 ### Idempotent re-upload
 
-Uploading the same `blobId` twice with **identical** `sha256` and `size` returns 200 with `bytesTransferred: 0` — the server keeps the existing object, so retries from a flaky network are free. Uploading the same `blobId` with **different** bytes (different sha256 or size) returns 409; pick a new `blobId` instead of overwriting. This dedup behavior is what makes retry-with-backoff upload loops safe.
+A retry sends the upload's `blobId` again. With **identical** `sha256` and `size` the server returns 200 with `bytesTransferred: 0` and keeps the existing object, so retries from a flaky network are free and retry-with-backoff loops are safe. **Different** bytes (different sha256 or size) under a stored `blobId` return 409. Where the caller chooses the id (a bucket upload, an upload slot, a function's `ctx.api.db3.blobs.uploadFile`), pick a new `blobId` instead of overwriting.
 
 ---
 
@@ -144,6 +150,10 @@ See **List / metadata / delete** above for the basic call. Each item carries `bl
 
 See **List / metadata / delete** above.
 
+```kotlin
+val meta = blobs.get(blobId)
+// blobId, filename, contentType, numBytes, sha256, createdAt, ...
+```
 
 ---
 
@@ -151,7 +161,7 @@ See **List / metadata / delete** above.
 
 ### Download URL
 
-The basic call is shown in **List / URL / read** above. `downloadUrl` is synchronous and returns a string. The URL carries no credentials
+The basic call is shown in **List / URL / read** above. `downloadUrl` is synchronous and returns a string. The URL carries no credentials: `BlobImage` and `downloadRequest` add the user's auth (see [Displaying images](#displaying-images)).
 ```kotlin
     val url = blobs.downloadUrl(
         blobId,
@@ -172,6 +182,9 @@ The basic call is shown in **List / URL / read** above. `downloadUrl` is synchro
     val fresh = blobs.readText(blobId, force = true)
 ```
 
+`readJson<T>(blobId)` also decodes a JSON blob into a serializable type. When the client is offline and the blob has no local copy, `read` throws `JsBaoError` with `JsBaoErrorCode.OFFLINE`.
+
+A local copy confirmed less than 30 minutes ago is served with no request. A read the server refuses throws `HttpError`, and a `403` or `404` (access revoked, blob deleted) also removes the blob's local copies. A copy is served only to the user it was kept under, and a blob over 10 MB is returned and not kept.
 
 ### Read without keeping a copy, and evict copies
 
@@ -179,10 +192,10 @@ For a blob read once (a full-size original the app scales down), pass `retainLoc
 
 ```kotlin
     val blobs = client.db3.blobs(db3Id)
-    val original = blobs.readWithoutKeeping(blobId)
+    val original = blobs.read(blobId, retainLocal = false)
 ```
 
-`evict` removes the device's copies of the named blobs. It sends no request, works offline, leaves the blobs on the server, and answers `evicted`: how many of the ids had a copy removed (an id named twice counts once). It is on database and bucket blob contexts. On a document blob context, `evict` and `retainLocal` are deprecated with the documents family: use a database.
+`evict` removes the device's copies of the named blobs. It sends no request, works offline, leaves the blobs on the server, and answers `evicted`: how many of the ids had a copy removed (an id named twice counts once). It is on database and bucket blob contexts.
 
 ```kotlin
     val blobs = client.db3.blobs(db3Id)
@@ -210,6 +223,9 @@ Signed URLs of both kinds (database and bucket blobs) answer `Range` and `If-Non
 
 See **List / metadata / delete** above.
 
+```kotlin
+val result = blobs.delete(blobId) // result.deleted == true
+```
 
 Once the server accepts the delete, the client cancels an upload of that `blobId` queued for this database, in flight included, and clears this database's local bytes of it. An upload of the same id queued for another database stays queued, and a refused delete changes nothing on the device. `deleteBatch` cleans up the same way.
 
@@ -238,6 +254,7 @@ The upload queue is keyed by user identity, retries with exponential backoff (2s
 
 An upload whose request fails for a retryable reason (no connection, a timeout, a `5xx`) is queued the same way and answers `bytesTransferred: 0`; a refusal such as a `403` throws and queues nothing.
 
+A `409` is a refusal too: other bytes are already stored under the id. The first attempt throws `HttpError` 409, and a queued attempt answered 409 is dropped with one `JsBaoEvent.BlobUploadFailed`, `willRetry = false`. Upload the bytes again (the client mints a new `blobId`), or `read` the stored blob.
 
 ---
 
@@ -259,7 +276,7 @@ Inspect and control a database's upload queue. The `queueId` is the `blobId` for
     blobs.resumeAll()
 ```
 
-This platform's upload-concurrency setter lives on a surface these docs don't teach (the app-wide upload option under the retired documents/databases split), so it is left out above; `blobUploadConcurrency` on `JsBaoClientOptions` sets the starting value.
+`blobUploadConcurrency` on `JsBaoClientOptions` sets how many uploads the client sends at once.
 
 ---
 
@@ -302,12 +319,20 @@ The upload queue emits lifecycle events. `upload-progress` is *not* a byte-level
 
 The image shows for a signed-in user who can read the database.
 
+`BlobImage` is a composable in the `jsbao-client-ui` module (`dev.primitive.jsbao.ui.BlobImage`); its other parameters are those of Compose's `Image`. It loads through `read`: the user's auth, the copy already on the device, and an `OFFLINE` failure when the client is offline with no local copy. Until the image loads, and when it fails, `placeholder` is shown. The load restarts when the client, the database or the blob changes. It shows a bucket's blob the same way: `BlobImage(client.blobBuckets.blobs(bucket), blobId, contentDescription = null)`.
+
+With an image library, send `blobs.downloadRequest(blobId)`: the download `url` and the `headers` it needs, the user's `Authorization` among them, built from the token in force when it is called. Build one per send.
 
 ---
 
 ## Choosing a read path
 
 Read and show blobs through the client: it keeps a copy on the device, so the blob is there offline and the next read sends no request.
+
+- `read(blobId)` answers the device's copy, else downloads the bytes and keeps them.
+- `BlobImage` shows an image through `read`.
+
+`downloadRequest(blobId)` gives another library (an image or media loader) the URL and headers of an authenticated download. Use it, not a signed URL, when the app has a session but needs its own loader.
 
 Mint a signed URL only to hand a blob to something that has no session: a share or email link, another service, a player that cannot send auth headers. A blob loaded through one is not kept on the device and is not available offline.
 
@@ -351,8 +376,9 @@ fun SharedFilesScreen(client: JsBaoClient) {
 
     LaunchedEffect(Unit) {
         try {
-            val result = client.functions.invoke<Unit, SharedFiles>("shared-file-links", Unit)
-            if (result.status == "completed") files = result.output?.links ?: emptyList()
+            val result = client.functions.invoke("shared-file-links")
+            val output = result.output
+            if (result.status == "completed" && output != null) files = Json.decodeFromJsonElement(SharedFiles.serializer(), output).links
         } catch (error: Exception) {
             files = emptyList()
         }
@@ -382,7 +408,7 @@ const { items, expiresAt } = await ctx.api.db3.blobs.getSignedUrls({
 | `body.disposition` | optional: `attachment` always downloads; `inline` renders only `image/*` other than SVG, `audio/*` and `video/*`; absent, those render and the rest download |
 | `userId` | optional: judge the call by this member's read access alone |
 
-It answers `{ items: [{ blobId, url, token }], missing, expiresAt, expiresInSeconds }`; every id that is not an uploaded blob of the database gets no URL and is listed in `missing`. Whoever can download the database's blobs can mint: an app owner or admin, a member who can read the database, a server function. A loaded URL answers the stored `Content-Type`, the minted disposition, `Range` (`206`, `416` past the end), and `Cache-Control: private, max-age=<seconds until expiry>`. A stored type that is not exactly one media type always downloads.
+It answers `{ items: [{ blobId, url, token }], missing, expiresAt, expiresInSeconds }`; every id that is not an uploaded blob of the database gets no URL and is listed in `missing`. Whoever can download the database's blobs can mint: a console admin, a member who can read the database, a server function. A loaded URL answers the stored `Content-Type`, the minted disposition, `Range` (`206`, `416` past the end), and `Cache-Control: private, max-age=<seconds until expiry>`. A stored type that is not exactly one media type always downloads.
 
 `ctx.api.db3.blobs.getMetadataBatch({ db3Id, body: { blobIds } })` reads up to 100 blobs' metadata in one request and answers `{ items, missing }`: the `get` answer of each blob found, in order, and every other id.
 
@@ -410,19 +436,22 @@ const { url, blobId } = await ctx.api.db3.blobs.signedUploadUrl({
 ```
 
 ```kotlin
-    val result = client.functions.invoke<UploadRequest, UploadUrl>(
+    val result = client.functions.invoke(
         "attachment-upload-url",
-        UploadRequest(contentType = contentType, filename = filename),
+        buildJsonObject {
+            put("contentType", contentType)
+            put("filename", filename)
+        },
     )
-    val url = result.output?.url ?: return null
+    val url = result.output?.jsonObject?.get("url")?.jsonPrimitive?.content ?: return null
     val uploaded = client.db3.uploadSigned(url, data)
 ```
 
 `ctx.api.blobBuckets.signedUploadUrl({ bucketId, body })` mints one for a bucket (named by id or key); its body also takes `tags`. The client uploads a bucket's URL with `client.blobBuckets.uploadSigned`, which resolves the bucket upload's answer:
 
 ```kotlin
-    val result = client.functions.invoke<UploadRequest, UploadUrl>("screenshot-upload-url", UploadRequest(filename))
-    val url = result.output?.url ?: return null
+    val result = client.functions.invoke("screenshot-upload-url", buildJsonObject { put("filename", filename) })
+    val url = result.output?.jsonObject?.get("url")?.jsonPrimitive?.content ?: return null
     val uploaded = client.blobBuckets.uploadSigned(url, png)
 ```
 
@@ -458,11 +487,16 @@ return { token: slot.token, blobId: slot.blobId, contentType: slot.contentType, 
 The member's app uploads with the slot:
 
 ```kotlin
-    val result = client.functions.invoke<SlotRequest, Db3SignedUploadSlot>(
+    val result = client.functions.invoke(
         "photo-upload-slot",
-        SlotRequest(db3Id = albumId, contentType = "image/jpeg", filename = filename),
+        buildJsonObject {
+            put("db3Id", albumId)
+            put("contentType", "image/jpeg")
+            put("filename", filename)
+        },
     )
-    val slot = result.output ?: return null
+    // The mint's answer decodes into a slot; its other fields (url, expiresAt, …) are skipped.
+    val slot = Json { ignoreUnknownKeys = true }.decodeFromJsonElement(Db3SignedUploadSlot.serializer(), result.output ?: return null)
 
     fun recover(code: String?) {
         if (code == "SIGNED_UPLOAD_EXPIRED" || code == "SIGNED_UPLOAD_ALREADY_USED") {
@@ -473,7 +507,7 @@ The member's app uploads with the slot:
     // Subscribe before uploading: a queued upload that is refused later fails here.
     val failed = scope.launch {
         client.events.filterIsInstance<JsBaoEvent.BlobUploadFailed>().collect { event ->
-            if (event.blobId == slot.blobId && !event.willRetry) recover(event.lastError)
+            if (event.blobId == slot.blobId && !event.willRetry) recover(event.lastErrorCode)
         }
     }
 

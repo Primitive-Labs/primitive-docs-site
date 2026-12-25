@@ -46,16 +46,19 @@ Pass `appVersion` and, where it isn't implied, `platform` when constructing the 
     }
 ```
 
+With no options, `appVersion` reads the app's `versionName` and `platform` is `android`; the `JsBaoClientOptions` `appVersion` and `platform` options replace either. An illegal option value throws `IllegalArgumentException` at construction, naming the value. An illegal `versionName` does not throw: the client logs a warning and reports no version.
 
 With both known, the client sends `X-Primitive-App-Version` and `X-Primitive-App-Platform` on every app-API call and socket connect, and stamps the version on analytics events as `app_version`.
 
+`client.analytics.setAppVersionOverride` still wins over the stamped version — see the analytics guide's Plan and App Version Overrides.
 
 ## Reading the status
 
-`client.appVersion` exposes `version`, `platform`, `getStatus()`, `refresh()` and `onStatusChange(...)`. The status is `updateRequired` below `minRequired`, else `updateRecommended` below `minRecommended`, else `updateAvailable` below `latest`, else `current`; `unknown` with no version or platform, no policy ever fetched, or no entry for the platform.
+`client.appVersion` exposes `version`, `platform`, `getStatus()`, `getPolicy()` (this platform's entry), `refresh()`, and the `status` and `policy` `StateFlow`s. The status is `updateRequired` below `minRequired`, else `updateRecommended` below `minRecommended`, else `updateAvailable` below `latest`, else `current`; `unknown` with no version or platform, no policy ever fetched, or no entry for the platform.
 
+`getStatus()` and `refresh()` answer an `AppVersionStatus` (`CURRENT`, `UPDATE_AVAILABLE`, `UPDATE_RECOMMENDED`, `UPDATE_REQUIRED`, `UNKNOWN`; `rawValue` is the name above); neither throws. `getPolicy()` answers this platform's `ClientPlatformVersions` (`latest`, `minRecommended`, `minRequired`, `updateUrl`, `enforce`), or null. `status` is a `StateFlow<AppVersionStatus>` and `policy` a `StateFlow<ClientPlatformVersions?>` that changes when the entry does, a raised `latest` that keeps the status included. Collecting either is an ask; reading `.value` alone is not.
 
-Nothing is fetched until the app asks (any of the three methods above) or the server refuses the build. From then on: a random wait of up to 30 s after each socket reconnect, on each return to the foreground, and at most hourly. The last fetched policy is kept for offline use and the next launch; a failed fetch never changes the status.
+Nothing is fetched until the app asks (a call above, or collecting `status` or `policy`) or the server refuses the build. From then on: a random wait of up to 30 s after each socket reconnect, and hourly; call `refresh()` when the app returns to the foreground to check at once. The last fetched policy is kept for offline use and the next launch; a failed fetch never changes the status.
 
 A server refusal (426 over HTTP, 4426 on the socket, both carrying `CLIENT_UPDATE_REQUIRED`) sets `updateRequired` at once, asked or not, and the client holds off reconnecting on its own until a later fetch moves the status off `updateRequired`. A status computed from the policy alone never closes or holds a connection — only a refusal does.
 
@@ -114,6 +117,14 @@ launch, and build from its answer:
     val client = JsBaoClient(platform, backend.applied(options, platform))
 ```
 
+`JsBaoClient.resolveBackend(platform, options, timeout)` is a `suspend` function taking the
+`Platform`, the client's own `JsBaoClientOptions` and a `Duration` (default 10 seconds),
+answering a `ResolvedBackend` (`appId`, `apiUrl`, `wsUrl`, `overridden`, `source`: `FRESH`,
+`STORED`, `BUILD`). `applied(options, platform)` returns `options` with those three values
+replaced, and drops `token` when `overridden` is true, since sessions do not follow an override;
+an explicit SQLite path gets a file of its own for the override's app. Never throws; logs one
+line at every `logLevel` but `NONE`. The resolver keeps its own record in
+`<database file>.backend-resolver.json`, and none with `StorageConfig.Memory`.
 
 A constructed client never changes target: removing an override reaches a copy that already has
 one on its next launch, and a copy with no override picks up one added later after its next
@@ -141,3 +152,4 @@ push the next version's config to the home app (confirm, or pass `--yes`, if the
 
 - Once a push turning `enforce` on is confirmed, every older build is refused at once — ship the build that meets `minRequired` first.
 - A lowered minimum can take up to a minute to reach every call; a build at the new minimum may still be refused until then.
+- An illegal `appVersion` or `platform` option throws at construction, once — fix the value and rebuild. An illegal `versionName` only logs a warning and the client reports no version, so the server never refuses that build and the status stays `UNKNOWN`; set a legal `versionName` in the app's `build.gradle`.

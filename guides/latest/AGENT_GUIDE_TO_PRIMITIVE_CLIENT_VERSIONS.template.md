@@ -44,6 +44,9 @@ Pass `appVersion` and, where it isn't implied, `platform` when constructing the 
 {{#lang swift}}
 With no options, `appVersion` reads the bundle's `CFBundleShortVersionString` and `platform` reads the OS (`ios` or `macos`); the options replace either. An illegal value — from an option or the bundle — is a precondition failure at construction (the initializer does not throw), naming the value.
 {{/lang}}
+{{#lang kotlin}}
+With no options, `appVersion` reads the app's `versionName` and `platform` is `android`; the `JsBaoClientOptions` `appVersion` and `platform` options replace either. An illegal option value throws `IllegalArgumentException` at construction, naming the value. An illegal `versionName` does not throw: the client logs a warning and reports no version.
+{{/lang}}
 
 With both known, the client sends `X-Primitive-App-Version` and `X-Primitive-App-Platform` on every app-API call and socket connect, and stamps the version on analytics events as `app_version`.
 
@@ -53,10 +56,13 @@ With both known, the client sends `X-Primitive-App-Version` and `X-Primitive-App
 {{#lang swift}}
 `setAppVersionOverrideAsync` still wins over the stamped version — see the analytics guide's Plan and App Version Overrides.
 {{/lang}}
+{{#lang kotlin}}
+`client.analytics.setAppVersionOverride` still wins over the stamped version — see the analytics guide's Plan and App Version Overrides.
+{{/lang}}
 
 ## Reading the status
 
-`client.appVersion` exposes `version`, `platform`, `getStatus()`, `refresh()` and `onStatusChange(...)`{{#lang swift}}, plus `getPolicy()` for this platform's raw entry{{/lang}}. The status is `updateRequired` below `minRequired`, else `updateRecommended` below `minRecommended`, else `updateAvailable` below `latest`, else `current`; `unknown` with no version or platform, no policy ever fetched, or no entry for the platform.
+`client.appVersion` exposes `version`, `platform`{{#lang ts}}, `getStatus()`, `refresh()` and `onStatusChange(...)`{{/lang}}{{#lang swift}}, `getStatus()`, `refresh()` and `onStatusChange(...)`, plus `getPolicy()` for this platform's raw entry{{/lang}}{{#lang kotlin}}, `getStatus()`, `getPolicy()` (this platform's entry), `refresh()`, and the `status` and `policy` `StateFlow`s{{/lang}}. The status is `updateRequired` below `minRequired`, else `updateRecommended` below `minRecommended`, else `updateAvailable` below `latest`, else `current`; `unknown` with no version or platform, no policy ever fetched, or no entry for the platform.
 
 {{#lang ts}}
 `onStatusChange` delivers the full `AppVersionState` (`status`, `version`, `platform`, `policy`, `refused`) on every change; `getStatus()`/`refresh()` resolve to the same shape. Neither rejects.
@@ -64,8 +70,19 @@ With both known, the client sends `X-Primitive-App-Version` and `X-Primitive-App
 {{#lang swift}}
 `onStatusChange` delivers the `AppVersionStatus` on every change of the status, the platform's entry (a raised `latest` that keeps `updateAvailable` included) or a refusal; read `getPolicy()` for the entry and its `updateUrl`. Neither `getStatus()` nor `refresh()` throws.
 {{/lang}}
+{{#lang kotlin}}
+`getStatus()` and `refresh()` answer an `AppVersionStatus` (`CURRENT`, `UPDATE_AVAILABLE`, `UPDATE_RECOMMENDED`, `UPDATE_REQUIRED`, `UNKNOWN`; `rawValue` is the name above); neither throws. `getPolicy()` answers this platform's `ClientPlatformVersions` (`latest`, `minRecommended`, `minRequired`, `updateUrl`, `enforce`), or null. `status` is a `StateFlow<AppVersionStatus>` and `policy` a `StateFlow<ClientPlatformVersions?>` that changes when the entry does, a raised `latest` that keeps the status included. Collecting either is an ask; reading `.value` alone is not.
+{{/lang}}
 
+{{#lang ts}}
 Nothing is fetched until the app asks (any of the three methods above) or the server refuses the build. From then on: a random wait of up to 30 s after each socket reconnect, on each return to the foreground, and at most hourly. The last fetched policy is kept for offline use and the next launch; a failed fetch never changes the status.
+{{/lang}}
+{{#lang swift}}
+Nothing is fetched until the app asks (any of the three methods above) or the server refuses the build. From then on: a random wait of up to 30 s after each socket reconnect, on each return to the foreground, and at most hourly. The last fetched policy is kept for offline use and the next launch; a failed fetch never changes the status.
+{{/lang}}
+{{#lang kotlin}}
+Nothing is fetched until the app asks (a call above, or collecting `status` or `policy`) or the server refuses the build. From then on: a random wait of up to 30 s after each socket reconnect, and hourly; call `refresh()` when the app returns to the foreground to check at once. The last fetched policy is kept for offline use and the next launch; a failed fetch never changes the status.
+{{/lang}}
 
 A server refusal (426 over HTTP, 4426 on the socket, both carrying `CLIENT_UPDATE_REQUIRED`) sets `updateRequired` at once, asked or not, and the client holds off reconnecting on its own until a later fetch moves the status off `updateRequired`. A status computed from the policy alone never closes or holds a connection — only a refusal does.
 
@@ -137,6 +154,16 @@ follow an override; restore the target's own stored session, or sign in, or call
 every `logLevel` but `.none`. The resolver keeps its own record in
 `<database file>.backend-resolver.json`, never read by the client itself.
 {{/lang}}
+{{#lang kotlin}}
+`JsBaoClient.resolveBackend(platform, options, timeout)` is a `suspend` function taking the
+`Platform`, the client's own `JsBaoClientOptions` and a `Duration` (default 10 seconds),
+answering a `ResolvedBackend` (`appId`, `apiUrl`, `wsUrl`, `overridden`, `source`: `FRESH`,
+`STORED`, `BUILD`). `applied(options, platform)` returns `options` with those three values
+replaced, and drops `token` when `overridden` is true, since sessions do not follow an override;
+an explicit SQLite path gets a file of its own for the override's app. Never throws; logs one
+line at every `logLevel` but `NONE`. The resolver keeps its own record in
+`<database file>.backend-resolver.json`, and none with `StorageConfig.Memory`.
+{{/lang}}
 
 A constructed client never changes target: removing an override reaches a copy that already has
 one on its next launch, and a copy with no override picks up one added later after its next
@@ -169,4 +196,7 @@ push the next version's config to the home app (confirm, or pass `--yes`, if the
 {{/lang}}
 {{#lang swift}}
 - The construction check (illegal `appVersion`/`platform`, including an illegal bundle version) happens once, at build time — there's nothing to catch later; fix the value, or the bundle's `CFBundleShortVersionString`, and rebuild.
+{{/lang}}
+{{#lang kotlin}}
+- An illegal `appVersion` or `platform` option throws at construction, once — fix the value and rebuild. An illegal `versionName` only logs a warning and the client reports no version, so the server never refuses that build and the status stays `UNKNOWN`; set a legal `versionName` in the app's `build.gradle`.
 {{/lang}}

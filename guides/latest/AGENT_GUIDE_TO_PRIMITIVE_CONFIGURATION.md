@@ -118,8 +118,8 @@ the delete in one command each. The steps by hand:
 
 6. **Delete the child** once the parent has the change, or when the work is
    abandoned. Deleting removes its data and this checkout's registration.
-   An `internal` app is deleted with `write`, so `apps children delete`
-   needs no step-up: every child app is `internal`.
+   An admin of the parent deletes the child with `write`, so `apps children
+   delete` needs no step-up: every child app is `internal`.
 
    ```bash
    primitive apps children delete feature-x --yes
@@ -258,6 +258,50 @@ it is `internal`.
 See the deploying guide's [Preview a branch against a child app](AGENT_GUIDE_TO_PRIMITIVE_DEPLOYING.md#preview-a-branch-against-a-child-app)
 for previewing a child's front end.
 
+## Test and production apps
+
+An app with real users commonly runs two apps on the production server from one codebase: `prod-test`, for trying a change against real infrastructure before it reaches anyone, and `prod`, the app your users are on. Give the test app its own committed environment — not a [child app](#child-apps): a child expires, and the point of this one is that it stays around for the whole team and CI to reach.
+
+```bash
+primitive env add prod-test --api-url https://primitiveapi.com --app-id app_...
+primitive env add prod      --api-url https://primitiveapi.com --app-id app_...
+```
+
+Each environment gets its own config directory, `primitive/prod-test/` and `primitive/prod/`. Within that pair, some files are your app's logic and belong in both, byte for byte; others are what makes each one its own app and belong in exactly one:
+
+| Shared between the two trees | Per app |
+| --- | --- |
+| `functions/` | `app.toml` |
+| `db3-types/` | `vars.toml` |
+| `prompts/` | `email-templates/` |
+| `schemas/` | Secrets (`primitive secrets set`) |
+| `integrations/` | `[cors].allowedOrigins`, `[auth].emailRedirectUris`, and any other origin or redirect URI `app.toml` names |
+| `blob-buckets/` | |
+| `user-properties.toml` | |
+
+Server functions, database types, prompts, shared schemas, integrations, blob bucket definitions and user property declarations are the behavior you're testing, so the test app needs exactly what production has. The per-app files are what tells the two apps apart: each has its own secrets, its own config vars (a test app's `vars.toml` can point at a sandboxed external API where production's points at the real one), its own email template overrides, and its own trusted origins and redirect URIs — a test app's web build runs on a different origin than production's, so pushing production's `allowedOrigins` or `emailRedirectUris` to the test app (or the reverse) trusts the wrong host.
+
+**The loop.** Edit and push against `prod-test` — or, for one branch, a [child](#child-apps) of it — and test there. Once the change is good, copy the shared directories and `user-properties.toml` into `primitive/prod/`, leaving that tree's `app.toml`, `vars.toml`, `email-templates/` and secrets untouched:
+
+```bash
+for dir in functions db3-types prompts schemas integrations blob-buckets; do
+  rsync -a --delete "primitive/prod-test/$dir/" "primitive/prod/$dir/"
+done
+cp "primitive/prod-test/user-properties.toml" "primitive/prod/user-properties.toml"
+primitive config push --env prod
+```
+
+**Before a production deploy**, check the two trees still agree on everything shared:
+
+```bash
+for dir in functions db3-types prompts schemas integrations blob-buckets; do
+  diff -rq "primitive/prod-test/$dir" "primitive/prod/$dir"
+done
+diff "primitive/prod-test/user-properties.toml" "primitive/prod/user-properties.toml"
+```
+
+No output means the two apps run the same server logic. Any reported difference is a change one tree has that the other doesn't — reconcile it before you push to `prod`. See the deploying guide's [A test app and production](AGENT_GUIDE_TO_PRIMITIVE_DEPLOYING.md#a-test-app-and-production) for the client side of the same split.
+
 ## Authoring
 
 ```bash
@@ -357,9 +401,8 @@ sign-in settings.
 console owner changes it; a push from anyone else
 that would change it fails with `PROTECTION_OWNER_ONLY`, and a child's level
 cannot change (`PROTECTION_FIXED_ON_CHILD`). A file without the line pushes
-`default`. The deprecated `protected = true` reads as
-`protection = "protected"` until the first breaking release after 2026-12-15;
-`primitive config pull --only app` rewrites it. On a `protected` app a login's
+`default`. The deprecated `protected = true` still reads as
+`protection = "protected"`; `primitive config pull --only app` rewrites it. On a `protected` app a login's
 writes need a step-up; see
 [Admin access](#admin-access-scopes-step-ups-and-ci-sessions).
 
@@ -384,11 +427,13 @@ them, and the invitation preview returns the icon as `appIconUrl`. A bad value i
 `[app].allowFieldRemoval = true` lets `config push --allow-field-removal`
 push database type changes that would make stored records unreadable (see the
 databases guide's "Changing a type"). The flag reads the setting as stored
-before the push, so enable it in one push and use it in the next. Pulled only
-when set; a file without the line clears it.
+before the push, so enable it in one push and use it in the next; that push
+keeps the stored setting when the file has no line, so the line need not be
+committed. Pulled only when set; a push without the flag and without the line
+clears it.
 
 `[app].untypedDb3Create = "admins"` keeps creating databases with no type to
-app admins and owners; a member is refused `DB3_CREATE_ROLE_REQUIRED` (see the
+console admins and server functions; a member is refused `DB3_CREATE_ROLE_REQUIRED` (see the
 databases guide's "Who creates a type"). `"members"` or no line is every member; pulled only when
 set, and a file without the line clears it.
 
@@ -411,10 +456,11 @@ includes entry, capabilities, and trigger settings. Any local validation
 failure aborts the push.
 
 Pushing a function or a `schemas/` file needs `primitive-admin` 1.3.0 or
-newer, the first CLI whose generated handler types carry a function's `input`
-list. The server refuses an older CLI's push with `CLI_VERSION_TOO_OLD`, or
-`COMPILED_PAYLOAD_REQUIRED` when it carries no compiled schemas; run
-`npm install -g primitive-admin@latest` and push again.
+newer. The server refuses an older CLI's push with `CLI_VERSION_TOO_OLD`, or
+`COMPILED_PAYLOAD_REQUIRED` when it carries no compiled schemas; update the
+CLI with the package manager that installed it
+(`pnpm add -g primitive-admin@latest` or `npm install -g primitive-admin@latest`)
+and push again.
 
 Apply is incremental: missing secrets, app limits, or conflicts can fail after
 other changes succeed. There is no rollback. Resolve the reported problem and
@@ -429,6 +475,11 @@ names the call site and its replacement. Make that change and push again.
 Server-only edits are reported as drift; edits on both sides produce conflicts.
 Pull takes the server’s values. Use `--force` only to deliberately overwrite
 remote changes. `diff --json` is available for automation.
+
+`app.toml` is written only over the settings the push compared it with,
+`--force` included. If the settings change on the server in between (a save in
+the console), the push fails for `app.toml`, writes none of it and exits
+non-zero; push again, and the change is reported as drift.
 
 Keep `.sync-state.json` committed with configuration. If an external deletion
 leaves an entry pointing to a missing object, remove that object’s state entry
@@ -501,11 +552,13 @@ every environment on that server uses; an environment on another server needs
 `primitive -e <env> login`. `primitive login --app all` asks for every app the
 user is an admin of; outside a project a login needs `--app all` or
 `--app <ids>`. `primitive whoami` shows the user, server and app a command run
-from the current directory uses, and the session's kind, scope and pins;
+from the current directory uses, the session's kind, scope and pins, and the
+user's app creation limit and app counts;
 outside a project the server is `PRIMITIVE_SERVER_URL` or the default and there
-is no app. Outside a project `apps list`, `apps delete` and the `usage` reads
-given an app id (`usage get <app-id>`, `--app`) run against that server with
-its login; every other command needs a project. Every login, step-up and CI session is
+is no app. Outside a project `apps list`, `apps delete`, the `usage` reads
+given an app id (`usage get <app-id>`, `--app`), `auth passkeys` and
+`auth sessions list|revoke` run against that server with its login; every other
+command needs a project. Every login, step-up and CI session is
 granted only when the user signs in on the login page and presses Approve there,
 after checking that the match code it shows matches the one in the terminal, so
 an agent cannot complete one alone; ask the user to approve it.
@@ -514,11 +567,11 @@ The scopes are `read`, `write`, `admin`, `data:read` and `data:write`:
 
 | Scope | Allows |
 |---|---|
-| `read` | Listing and reading configuration |
-| `write` | Changing configuration, setting and deleting secrets, raising the protection level, deleting an `internal` app, deploying and activating functions and prompts |
-| `data:read` | Reading database records (admin API, app API, WebSocket) |
-| `data:write` | Changing database records |
-| `admin` | Deleting `default` and `protected` apps and users, removing collaborators, changing roles, hard deletes, lowering the protection level from `protected` |
+| `read` | Listing and reading configuration, groups, collections and their members, a database's own row, and the databases and documents a user holds or was given |
+| `write` | Changing configuration, setting and deleting secrets, raising the protection level, deleting an `internal` app you're an admin of, deploying and activating functions and prompts, changing groups, collections and their members, creating and renaming databases, moving who holds a database, group or collection |
+| `data:read` | Reading database records, files and sharing (admin API, app API, WebSocket) |
+| `data:write` | Changing database records and files, sharing a database |
+| `admin` | Deleting `default` and `protected` apps and users, removing collaborators, minting, listing and revoking a member's access tokens, hard deletes, lowering the protection level from `protected` |
 
 None implies another; a command needs every scope its route declares. The
 data scopes guard direct access only: a token holding `write` can deploy and
@@ -530,7 +583,9 @@ token's data scopes are.
 pinned to it; a pinned CI session needs none. Only the app's own level counts:
 a `default` or `internal` app, including the `internal` child of a protected
 app, never needs a step-up. Lowering the level from `protected` also needs
-`admin`. An `internal` app is deleted with `write`, with no step-up.
+`admin`.
+An admin of an `internal` app deletes it with `write`, with no step-up (an
+admin of a parent app counts for its child apps); anyone else needs `admin`.
 
 A pin also reaches the pinned app's child apps: a login pinned to an app
 creates its children (with no step-up, even under a `protected` parent) and
@@ -546,10 +601,19 @@ primitive login --step-up --scope admin
 ```
 
 Deleting a `default` or `protected` app, removing a
-collaborator, changing a user's role and lowering the protection level need
+collaborator, and lowering the protection level need
 `admin`; a step-up holds it only when asked for. The login page asks for Approve, and Google re-prompts for `admin`. A
 command refused for lacking `admin`, or by a protected app, retries once with
-the stored step-up; `primitive logout` ends both.
+the stored step-up; `primitive logout` ends both. A step-up ends when the login
+it was made from is revoked or expires.
+
+**Primitive Console.** A user who signs in to Primitive Console
+(`console.primitiveapi.com`) gets a session scoped the same way: `read`,
+`write` and `data:read` by default, pinned to the app they're working in.
+`admin` comes only from a step-up there too — confirming an action that
+needs it sends the browser back to the sign-in page and returns to the same
+screen, with nothing written first — and it lasts 15 minutes, the same as a
+CLI step-up.
 
 **A narrower token** for a script or an agent, at most 1 hour:
 
@@ -585,8 +649,16 @@ presenting a replaced one ends the login.
 
 ```bash
 primitive auth sessions list
+primitive auth sessions list --status active
 primitive auth sessions revoke <session-id>
 ```
+
+`--status` (`active`, `pending`, `expired`, `revoked`) filters the list. A
+filtered page can be short or empty while more follow: keep passing the
+printed `--cursor` until there is none.
+
+When an admin's sign-in is reset, every session they hold is revoked; they run
+`primitive login` again and create new CI tokens.
 
 **Display name.** `PATCH /admin/api/me` with body `{ "name": "<name>" }`
 changes the caller's own console display name and answers as
@@ -608,7 +680,7 @@ that can no longer be refreshed answers 401 instead:
 | `PROTECTION_OWNER_ONLY` | Only the app's console owner changes the protection level | `primitive config pull --only app` if `app.toml` is stale; otherwise the owner |
 | `PROTECTION_FIXED_ON_CHILD` | A child app's level is always `internal` | Change the level on the parent |
 | `SESSION_UNSCOPED` | A 401 on refresh: the login predates scoped sessions | Ask the user to run `primitive login` |
-| `SESSION_REVOKED` | A 401 on refresh: the login was revoked; `details.reason` is `refresh_token_reuse`, `parent_revoked` or `handoff_contested` when the server ended it | Ask the user to run `primitive login` (for `handoff_contested`, rerun `primitive token --refresh`) and check `primitive auth sessions list` |
+| `SESSION_REVOKED` | A 401 on refresh: the login was revoked; `details.reason` is `refresh_token_reuse`, `parent_revoked`, `handoff_contested` or `sign_in_reset` when the server ended it | Ask the user to run `primitive login` (for `handoff_contested`, rerun `primitive token --refresh`) and check `primitive auth sessions list` |
 
 ### Gotchas
 

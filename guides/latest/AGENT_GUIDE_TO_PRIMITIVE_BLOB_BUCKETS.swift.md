@@ -4,7 +4,7 @@ Guidelines for AI agents implementing bucket storage in Primitive apps. **Blob b
 
 ## Bucket operations
 
-Blob calls go through the bucket object, `client.blobBuckets.blobs(bucketIdOrKey)`, which has the methods of a database's `client.db3.blobs(db3Id)`: `upload` (queued while offline), `list`, `get`, `read` (local copy first), `prefetch`, `delete`, `deleteBatch`, `getSignedUrls` and the upload queue. Bucket administration stays on `client.blobBuckets`. An upload takes `tags` — there is no arbitrary `metadata` field.
+Blob calls go through the bucket object, `client.blobBuckets.blobs(bucketIdOrKey)`, which has the methods of a database's `client.db3.blobs(db3Id)`: `upload` (queued while offline), `list`, `get`, `read` (local copy first), `prefetch`, `delete`, `deleteBatch`, `getSignedUrls` and the upload queue. The bucket reads `listBuckets` and `getBucket` stay on `client.blobBuckets`. An upload takes `tags` — there is no arbitrary `metadata` field.
 
 ### Upload
 
@@ -72,7 +72,7 @@ A download, direct or signed, is `inline` only for `image/*` other than SVG, `au
 
 **Gotcha when retrying deletion:** a missing blob still undergoes the preset's access check with `record.blobCreatedBy == null`. Under `personal-uploads`, whose fixed `delete` access is uploader-only (`record.blobCreatedBy == user.userId`), that compares `null` to the caller's id and refuses — so a member retrying a delete that already succeeded gets refused rather than a no-op. There's no rule to loosen for it; a function (acting on the app's own authority, bypassing the preset) is the way to make such a retry succeed.
 
-From the CLI, `primitive blob-buckets head <bucket-id-or-key> <blob-id>` prints one blob's metadata (size, content type, sha256, tags, uploader, `createdAt`) without downloading the bytes — the `getMetadata` call as a command; add `--json` for the raw `BlobInfo`. `primitive blob-buckets metadata <bucket-id-or-key> <blob-id...>` prints up to 100 at once and the ids not found, and `list-blobs --signed-urls` prints each listed blob's signed URL. `primitive blob-buckets delete-blob <bucket-id-or-key> <blob-id...>` deletes one or many — multiple ids go through the batch endpoint as one all-or-nothing call, and `--batch` forces the batch endpoint even for a single id.
+From the CLI, `primitive blob-buckets head <bucket-id-or-key> <blob-id>` prints one blob's metadata (size, content type, sha256, tags, uploader, `createdAt`) without downloading the bytes — the `getMetadata` call as a command; add `--json` for the raw `BlobInfo`. `primitive blob-buckets metadata <bucket-id-or-key> <blob-id...>` prints up to 100 at once and the ids not found, and `list-blobs --signed-urls` prints each listed blob's signed URL. `primitive blob-buckets delete-blob <bucket-id-or-key> <blob-id...>` deletes one or many — multiple ids go through the batch endpoint as one all-or-nothing call, and `--batch` forces the batch endpoint even for a single id. A bucket blob's signed URL needs `data:read` from an admin login, for one blob (`blob-buckets signed-url`) or the batch `getSignedUrls`.
 
 ### Metadata batch
 
@@ -102,22 +102,14 @@ From the CLI, `primitive blob-buckets head <bucket-id-or-key> <blob-id>` prints 
 
 Both calls are one request each, are never answered from the device or queued offline, and keep nothing on the device.
 
-### Bucket admin (create / list / get / delete)
+### List and get buckets
 
-Admin/owner only. Deleting a bucket cascades to every blob inside it.
+`listBuckets` and `getBucket` read a bucket's settings. Buckets are created and changed from config (`primitive config push`, see **Bucket configuration**); to delete one, remove its TOML and run `primitive config push --prune`. A server function can also call `ctx.api.blobBuckets.createBucket`, `updateBucket` and `deleteBucket`. Deleting a bucket cascades to every blob inside it.
 
 ```swift
-  _ = try await client.blobBuckets.createBucket(params: CreateBlobBucketParams(
-    bucketKey: "uploads",
-    name: "User uploads",
-    ttlTier: .twentyEightDays,
-    preset: .authenticated
-  ))
-
   let buckets = try await client.blobBuckets.listBuckets()
   let bucket = try await client.blobBuckets.getBucket(bucketIdOrKey: "uploads")
-
-  _ = try await client.blobBuckets.deleteBucket(bucketIdOrKey: "uploads")  // cascades to all blobs
+  print(bucket.preset, bucket.ttlTier)
 ```
 
 ## Overview
@@ -126,7 +118,7 @@ Buckets hold files independently of databases. Configure an access preset and a 
 
 ## Bucket configuration
 
-A bucket has a `ttlTier` and a `preset`. Configure via TOML sync (preferred), the CLI, or `createBucket` (see **Bucket admin** above).
+A bucket has a `ttlTier` and a `preset`. Declare it in TOML and apply it with `primitive config push`.
 
 ```toml
 # primitive/dev/blob-buckets/avatars.toml
@@ -138,7 +130,7 @@ ttlTier = "permanent"                       # 1d | 3d | 14d | 28d | 180d | 365d 
 preset = "authenticated"                    # public | authenticated | admin-only | personal-uploads
 ```
 
-The TOML root table is `[bucket]` (not `[blobBucket]`). The CLI's `primitive config` reads from `primitive/<env>/blob-buckets/<key>.toml`. To change the preset later, edit the TOML and `primitive config push` again, or change it at runtime with `updateBucket` (see [Update a bucket's access](#update-a-buckets-access)).
+The TOML root table is `[bucket]` (not `[blobBucket]`). The CLI's `primitive config` reads from `primitive/<env>/blob-buckets/<key>.toml`. To change the preset later, edit the TOML and `primitive config push` again (see [Update a bucket's access](#update-a-buckets-access)).
 
 Scaffold and apply it:
 
@@ -149,13 +141,13 @@ primitive config push --only blob-bucket/avatars  # applies just this bucket
 
 ### Access presets
 
-Presets govern blob ops at the granularity of `read` (download/getMeta), `write` (upload), `list` (enumerate), `delete`, and `share` (mint a signed URL). Admin/owner always bypass.
+Presets govern blob ops at the granularity of `read` (download/getMeta), `write` (upload), `list` (enumerate), `delete`, and `share` (mint a signed URL). A console admin always bypasses.
 
 | Preset             | Member access                                                                 |
 |--------------------|-------------------------------------------------------------------------------|
 | `public`           | Anyone, incl. anonymous, can `read`/`list`; no member `write`/`delete`/`share` |
 | `authenticated`    | Any signed-in member: `read`/`write`/`list`/`delete`/`share` (`!isAnonymous()`) |
-| `admin-only`       | Admin/owner only (every member op denied)                                      |
+| `admin-only`       | Console admin only (every member op denied)                                    |
 | `personal-uploads` | Any member `write`s; each member `read`/`delete`/`share`s only blobs where `record.blobCreatedBy == user.userId`; `list` is admin-only |
 
 `public` is the only preset that serves **anonymous reads** — an unauthenticated request can `read`/`list` it directly (no signed URL needed).
@@ -199,18 +191,7 @@ The client invokes the function and offers the URLs it returns as download links
 
 ### Update a bucket's access
 
-Change a bucket's access at runtime without recreating it (admin/owner only) with `updateBucket` and a new `preset`.
-
-```swift
-  // Switch the bucket to a different preset.
-  let bucket = try await client.blobBuckets.updateBucket(
-    bucketIdOrKey: "uploads",
-    params: UpdateBlobBucketParams(preset: .adminOnly)
-  )
-  print(bucket.preset) // .adminOnly
-```
-
-From the CLI, a bucket's settings are TOML: `preset` switches the access, and `name`/`description` are plain fields.
+A bucket's settings are TOML: `preset` switches the access without recreating the bucket, and `name`/`description` are plain fields. A server function can change them at runtime with `ctx.api.blobBuckets.updateBucket`.
 
 ```bash
 primitive config set blob-bucket/avatars bucket.preset=admin-only
@@ -302,6 +283,7 @@ A bucket object keeps a copy of each blob it uploads or reads, in memory, and th
 - A copy is served only to the user it was kept under: after a sign-in or a change of user, `read` downloads again.
 - A `read` or `prefetch` belongs to the user signed in when it is called: once another user is signed in, `read` sends nothing and throws `JsBaoError` `.blobReadIdentityChanged`, and `prefetch` stops.
 - A blob over 10 MB is returned and not kept, and `prefetch` skips it. `read(blobId:force: true)` always downloads.
+
 
 ---
 
@@ -407,8 +389,7 @@ A blob a task run reads as input must outlive the run: a retried or replayed ste
 
 - Storing user-uploaded files in a bucket when they belong to one database's data and should be database blobs that follow its access.
 - Leaving a bucket on `permanent` when blobs are only needed briefly. Object storage is billed; pick the shortest tier.
-- Using `public` and then trying to enforce per-user access. `public` bypasses all per-user checks at read time. Use `authenticated` (or `personal-uploads` for owner-scoped blobs) and gate access in your own code before issuing signed URLs.
-- A bucket whose info has `convertedFromRuleSet: true` is served as `admin-only` to members. Choose a preset with `updateBucket` (which clears the mark), and move any finer rule into a function's `authorize`.
+- Using `public` and then trying to enforce per-user access. `public` bypasses all per-user checks at read time, and `authenticated` lets every signed-in member read and sign any blob, so a check in app code enforces nothing. Use `personal-uploads` for uploader-scoped blobs; for any other rule, make the bucket `admin-only` and hand out signed URLs from a server function whose `authorize` decides (see [Access no preset expresses](#access-no-preset-expresses)).
 - Showing a blob in your own app through a signed URL. It skips the device's copy and offline reads; read it through the bucket object instead (see [Choosing a read path](#choosing-a-read-path)).
 - Writing to the underlying object store outside of Primitive. Side-channel objects don't appear in `list()` and won't be cleaned up by bucket deletion.
 - Reusing a database id as a `bucketKey`. Different namespaces; offers no benefit and is confusing.

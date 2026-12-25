@@ -47,7 +47,9 @@ primitive sessions list --user-id <id>                 # auth sessions
 primitive db3 list --custodian user:<user-id>          # databases one user holds
 primitive db3 list --user-id <user-id> [--via held,shared,app]  # every database a user can open, sync-off included
 primitive db3 list --custodian app --tag <tag>         # the databases carrying a tag (also with --user-id)
-primitive db3 get <db3-id>                             # title, type, sync, tags and who holds it
+primitive db3 get <db3-id>                             # title, type, sync, tags, who holds it and whether they hold the owner row
+primitive db3 aliases list <db3-id>                    # the aliases bound to the database
+primitive db3 blobs get <db3-id> <blob-id>             # one blob's metadata; blobs download writes its bytes
 primitive db3 records query <db3-id> <model-name> [--filter '{...}'] [--sort '{"field":-1}']
 primitive db3 records count <db3-id> <model-name> [--filter '{...}']
 primitive db3 records aggregate <db3-id> <model-name> --op <count|sum|avg|min|max> [--field <f>] [--group-by <f>]
@@ -126,7 +128,7 @@ The `function-log` source is a server function's invocation records. Its `detail
 
 The `integration` source is one outbound call. Its `detail` carries `method`, `path`, `callSource` (`user`, `admin`, `test` or `function`), `requestBytes`, `responseBytes`, `errorCode`, `actorType`, `actorEmail` and — for a call a server function made — `functionKey`, plus `stepAttempt` for a call made inside a function's `step.do` (which run of the body, from 1; it restarts after the task pauses, exactly as the function log's attempt does). Its `correlation` carries the `traceId`, the `integrationKey`, the attributed `userId`, and the keys that say where the call came from: `stepId` for a function step, `functionId` for a server function, and `runId` for its run. A function step also carries `correlation.stepOccurrence`, which use of the step name it was (from 0), so `runId`, `stepId` and `stepOccurrence` together identify one step of the run. A call made from a request invocation has no `runId`, because a request invocation writes no run row.
 
-Pagination per view: `functions logs` returns `{ items, hasMore, nextCursor? }` and takes `--limit` (default 25, max 100) / `--cursor`; `integrations logs` returns `{ items }` and takes `--limit` plus `--status`/`--from`/`--to`/`--run`/`--step` (it filters inside a bounded scan rather than paging); `analytics events` returns `{ items, page, pageSize, totalRows }` and takes `--page`/`--window-days`/`--user-id`/`--where`.
+Pagination per view: `functions logs` returns `{ items, hasMore, nextCursor? }` and takes `--limit` (default 25, max 100) / `--cursor`; `integrations logs` returns `{ items }` and takes `--limit` plus `--status`/`--from`/`--to`/`--run`/`--step` (it filters inside a bounded scan rather than paging); `analytics events` returns `{ items, page, pageSize, totalRows, hasMore, nextCursor }` and takes `--limit` (1–100, default 50) / `--cursor` plus `--window-days`/`--user-id`/`--where`; `--page` reads the deprecated numbered feed and is refused with `--limit` or `--cursor`.
 
 Not in the shared shape: `functions runs --json` prints the run rows as `{ items, nextCursor }` (each row adds `runtime`), and `functions runs steps --json` prints one run's full trace under `items`, never paged.
 
@@ -145,16 +147,16 @@ An invocation's record carries the attributed user as `correlation.userId`, so a
 
 ### Resolving a pseudonymous user id
 
-A user's `psnId` (`psn_` plus 26 characters, carried in their session token from their first sign-in) stands in for their user id where one must not be recorded. An app admin resolves it:
+A user's `psnId` (`psn_` plus 26 characters, carried in their session token from their first sign-in) stands in for their user id where one must not be recorded. A console admin resolves it:
 
 ```bash
 primitive users whois psn_0QSHABXJVG3Z0CJNN0N7M6T6Z2          # prints the user id, email and name
 primitive users whois psn_0QSHABXJVG3Z0CJNN0N7M6T6Z2 --json   # { psnId, linked, user? }
 ```
 
-`linked: false` (printed as `<psnId> is no longer linked to a user of this app.`) is the one answer for an unknown id, a deleted user, a removed member and another app's id. The route is `GET /app/{appId}/api/users/whois/{psnId}`.
+`linked: false` (printed as `<psnId> is no longer linked to a user of this app.`) is the one answer for an unknown id, a deleted user, a removed member and another app's id. It is also the answer for the first id of a session whose first sign-in overlapped another first sign-in of the same user: that session's records up to its next token refresh carry an id that is not kept. The route is `GET /app/{appId}/api/users/whois/{psnId}`.
 
-**Gotchas:** app admins and owners only (a member gets 403); a malformed id is 400 `PSN_ID_INVALID`.
+**Gotchas:** a console admin only (a member gets 403); a malformed id is 400 `PSN_ID_INVALID`.
 
 ## `--follow`
 

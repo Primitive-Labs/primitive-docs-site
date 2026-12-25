@@ -112,7 +112,7 @@ Both calls are one request each, are never answered from the device or queued of
 
 ## Overview
 
-Anyone who can read the database can list and download its blobs; anyone who can write it can upload or delete them. A database with sync turned off is read and written only by app admins and server functions, and the same holds for its blobs. Uploaded files queue when offline and downloaded files can be cached locally.
+Anyone who can read the database can list and download its blobs; anyone who can write it can upload or delete them. A database with sync turned off is read and written only by console admins and server functions, and the same holds for its blobs. Uploaded files queue when offline and downloaded files can be cached locally.
 
 ## Uploading
 
@@ -146,7 +146,7 @@ Both call the same code path. `uploadFile` returns a slightly trimmed result (`{
 
 ### Idempotent re-upload
 
-Uploading the same `blobId` twice with **identical** `sha256` and `size` returns 200 with `bytesTransferred: 0` — the server keeps the existing object, so retries from a flaky network are free. Uploading the same `blobId` with **different** bytes (different sha256 or size) returns 409; pick a new `blobId` instead of overwriting. This dedup behavior is what makes retry-with-backoff upload loops safe.
+A retry sends the upload's `blobId` again. With **identical** `sha256` and `size` the server returns 200 with `bytesTransferred: 0` and keeps the existing object, so retries from a flaky network are free and retry-with-backoff loops are safe. **Different** bytes (different sha256 or size) under a stored `blobId` return 409. Where the caller chooses the id (a bucket upload, an upload slot, a function's `ctx.api.db3.blobs.uploadFile`), pick a new `blobId` instead of overwriting.
 
 ---
 
@@ -228,7 +228,7 @@ For a blob read once (a full-size original the app scales down), pass `retainLoc
   const original = await blobs.read(blobId, { as: "blob", retainLocal: false });
 ```
 
-`evict` removes the device's copies of the named blobs. It sends no request, works offline, leaves the blobs on the server, and answers `evicted`: how many of the ids had a copy removed (an id named twice counts once). It is on database and bucket blob contexts. On a document blob context, `evict` and `retainLocal` are deprecated with the documents family: use a database.
+`evict` removes the device's copies of the named blobs. It sends no request, works offline, leaves the blobs on the server, and answers `evicted`: how many of the ids had a copy removed (an id named twice counts once). It is on database and bucket blob contexts.
 
 ```typescript
   const blobs = client.db3.blobs(db3Id);
@@ -296,7 +296,7 @@ An upload whose request fails for a retryable reason (no connection, a timeout, 
 
 In a web app open in several tabs, each queued upload is sent by one tab: a tab that signs in while another tab has the upload queued, paused or sending leaves it to that tab. If that tab closes first, the upload stays on the device and the next sign-in sends it.
 
-A `409` (other bytes already stored under the `blobId`) is a refusal too, and is never retried, also when it answers a background attempt of an upload queued offline: the upload leaves `uploads()` with its local copy and `blobs:upload-failed` fires once with `willRetry: false`. Upload under a new `blobId`, or `read` the stored blob.
+A `409` (other bytes already stored under the `blobId`) is a refusal too, and is never retried, also when it answers a background attempt of an upload queued offline: the upload leaves `uploads()` with its local copy and `blobs:upload-failed` fires once with `willRetry: false`. Upload the bytes again (the client mints a new `blobId`), or `read` the stored blob.
 
 
 ---
@@ -428,7 +428,7 @@ const { items, expiresAt } = await ctx.api.db3.blobs.getSignedUrls({
 | `body.disposition` | optional: `attachment` always downloads; `inline` renders only `image/*` other than SVG, `audio/*` and `video/*`; absent, those render and the rest download |
 | `userId` | optional: judge the call by this member's read access alone |
 
-It answers `{ items: [{ blobId, url, token }], missing, expiresAt, expiresInSeconds }`; every id that is not an uploaded blob of the database gets no URL and is listed in `missing`. Whoever can download the database's blobs can mint: an app owner or admin, a member who can read the database, a server function. A loaded URL answers the stored `Content-Type`, the minted disposition, `Range` (`206`, `416` past the end), and `Cache-Control: private, max-age=<seconds until expiry>`. A stored type that is not exactly one media type always downloads.
+It answers `{ items: [{ blobId, url, token }], missing, expiresAt, expiresInSeconds }`; every id that is not an uploaded blob of the database gets no URL and is listed in `missing`. Whoever can download the database's blobs can mint: a console admin, a member who can read the database, a server function. A loaded URL answers the stored `Content-Type`, the minted disposition, `Range` (`206`, `416` past the end), and `Cache-Control: private, max-age=<seconds until expiry>`. A stored type that is not exactly one media type always downloads.
 
 `ctx.api.db3.blobs.getMetadataBatch({ db3Id, body: { blobIds } })` reads up to 100 blobs' metadata in one request and answers `{ items, missing }`: the `get` answer of each blob found, in order, and every other id.
 
@@ -541,7 +541,7 @@ A slot missing its `token` or `blobId`, a `blobId` that is not a ULID, and a `bl
 - `uploadSigned` sends at once and is never queued, retried or kept on the device. With the client offline, it throws `OFFLINE` and sends nothing; the URL is not used up, so upload again once online, before it expires. An upload with `signedUpload` is queued instead.
 - A refused `signedUpload` (any `4xx` but `408` and `429`) is not retried: the upload leaves the queue and `blobs:upload-failed` fires with `willRetry: false` and the server's `lastErrorCode`. After `SIGNED_UPLOAD_EXPIRED` or `SIGNED_UPLOAD_ALREADY_USED`, have the function check the blob with `getMetadataBatch` before minting a new slot: an upload can be reported failed although it landed.
 - A refusal the client can read throws the HTTP error with the server's status and `code`.
-- In a browser on another origin, a missing, invalid or expired token is refused without CORS headers, so the browser hides the answer: `uploadSigned` rejects as a network failure (`JsBaoNetworkError`) with no status or `code`. Treat a network failure of an upload you believed valid as an expired URL and ask the function for a new one.
+- In a browser on another origin, a missing or invalid token is refused without CORS headers, so the browser hides the answer: `uploadSigned` rejects as a network failure (`JsBaoNetworkError`) with no status or `code`. An expired URL still rejects with `403 SIGNED_UPLOAD_EXPIRED`. When an upload you believed valid fails as a network failure, ask the function for a new URL.
 - `primitive spent-tokens get <tokenId>` shows whether and when a URL was used.
 
 ---

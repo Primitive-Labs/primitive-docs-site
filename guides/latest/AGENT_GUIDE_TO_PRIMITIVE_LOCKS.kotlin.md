@@ -17,7 +17,7 @@ Reach for a lock only when none of these fit: a critical section spanning multip
 
 ## Locking in a function
 
-`ctx.locks.withLock(key, { ttlMs, timeoutMs, owner? }, fn)` acquires the key, runs `fn(handle)` while it is held, and releases in `finally` — on a return and on a throw:
+`ctx.locks.withLock(key, { ttlMs, timeoutMs, owner? }, fn)` acquires the key, runs `fn(handle)` while it is held, and releases in `finally` — on a return and on a throw. It answers `fn`'s value; `fn`'s own error propagates unchanged after the release:
 
 ```ts
 import { defineFunction, requireSignedIn } from "primitive-functions";
@@ -36,8 +36,8 @@ export default defineFunction("import-portfolio", {
 });
 ```
 
-- **Not acquired within `timeoutMs`:** `withLock` throws an error whose `name` and `code` are `LOCK_TIMEOUT` and never runs `fn`. Catch it to skip or reschedule.
-- **To branch on contention**, call `ctx.locks.acquire(key, { ttlMs, timeoutMs })` and `ctx.locks.release(handle)` in a `try`/`finally`. `acquire` answers `{ acquired: true, handle }` or `{ acquired: false, timedOut: true, rateLimited, heldBy, holderKind, owner, leaseExpiresAt }`.
+- **Not acquired within `timeoutMs`:** `withLock` throws an error whose `name` and `code` are `LOCK_TIMEOUT`, its `details` carrying `owner`, `holderKind`, `leaseExpiresAt` and `rateLimited`, and never runs `fn`. Catch it to skip or reschedule; uncaught, the run settles `FUNCTION_THREW`.
+- **To branch on contention**, call `ctx.locks.acquire(key, { ttlMs, timeoutMs })` and `ctx.locks.release(handle)` in a `try`/`finally`. `acquire` never throws for "not acquired": it answers `{ acquired: true, handle }` or `{ acquired: false, timedOut: true, rateLimited, heldBy, holderKind, owner, leaseExpiresAt }`.
 - **The wait is server-side:** each attempt asks the platform to hold the request for up to 30 seconds and answers the moment the key frees. A request invocation must fit the whole `timeoutMs` in its remaining budget, or the call fails `FUNCTION_RUNTIME_REFUSED`; a task's wait survives a reset. See [Server Functions — Locks](AGENT_GUIDE_TO_PRIMITIVE_SERVER_FUNCTIONS.md#locks).
 
 ## Calling it from the app
@@ -45,14 +45,14 @@ export default defineFunction("import-portfolio", {
 The app invokes the function; it never calls a lock route itself.
 
 ```kotlin
-    val result = client.functions.invoke<Map<String, String>, Greeting>(
+    val result = client.functions.invoke(
         "greet",
-        mapOf("name" to "Ada"), // travels as rootInput
+        buildJsonObject { put("name", "Ada") }, // travels as rootInput
         timeout = 10.seconds, // default 5, ceiling 30
     )
 
     if (result.status == "completed") {
-        println(result.output?.message ?: "") // "hello Ada"
+        println(result.output?.jsonObject?.get("message")?.jsonPrimitive?.content ?: "") // "hello Ada"
     } else {
         // "failed" — the handler threw or its output failed outputSchema — or "timeout"
         println("${result.status} ${result.failure?.code ?: ""} ${result.failure?.message ?: ""}")
@@ -98,13 +98,14 @@ export default defineFunction("rebuild-team-report", {
 
 `ctx.locks` names the run as the owner (`ctx.runId`), so a resumed slice, or a second acquire on a key the run already holds, re-takes it at once with a **fresh handle**; the previous handle is fenced (`release` answers `not_holder`, `renew` answers `lease_lost`). It does not interrupt code still running under the old handle.
 
-- The match is the same caller identity, the same kind of caller and the same owner string. A hold made with no owner is never re-entered.
+- The match is the same caller identity, the same kind of caller and the same owner string, so a member who started a task cannot rotate or release the lease their function holds. A hold made with no owner is never re-entered.
+- A nested `withLock` on the same key re-enters, and its release frees the outer hold: use distinct keys or one wrapper.
 - When a run key coalesces several triggers into one run, pass `owner: ctx.trigger.runKey ?? ctx.runId`. Never a static string: two unrelated runs presenting one would re-enter each other's hold.
 - `status.owner` tells a run its own hold from another's.
 
 ## CLI
 
-App admins inspect and free locks with `primitive locks`.
+Console admins inspect and free locks with `primitive locks`.
 
 | Command | Purpose |
 |---|---|

@@ -1,6 +1,6 @@
 # Agent Guide to Primitive Resource Metadata
 
-> **Status: experimental.** Experimental. Production does not serve this; every other environment does.
+> **Status: experimental, deprecated.** Experimental. Production does not serve this; every other environment does. Deprecated. Use user properties, or a db3 database keyed by the group or collection id instead.
 
 Resource metadata stores typed values about a database, organized into categories, each with a schema and `readRule`/`writeRule`.
 
@@ -31,7 +31,7 @@ primitive metadata-category-configs database get settings
 |---|---|
 | Field type | `string`, `number`, `boolean`, `date`, `id`, or `stringset` |
 | Limits | 100 keys and 16 KB per category |
-| Rules | CEL over `user.*` and `resource.*` (`resourceType`, `resourceId`, `category`); owners and admins bypass; an omitted rule denies |
+| Rules | CEL over `user.*` and `resource.*` (`resourceType`, `resourceId`, `category`); a console admin bypasses; an omitted rule denies |
 
 Values, by database id; `setForDatabase` is a full replace, `deleteForDatabase` is idempotent:
 

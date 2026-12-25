@@ -12,6 +12,7 @@ Set `action` to the event name. Use `feature` to group related events; it defaul
     client.analytics.logEvent(AnalyticsEventInput(action = "photo_uploaded", feature = "gallery", userUlid = currentUserUlid))
 ```
 
+`client.analytics.logEvent` is a `suspend` function taking an `AnalyticsEventInput`, or a `JsonObject` with the event's snake_case keys; it returns once the event is buffered. `userUlid` is optional: when null it is filled from the client's current user, or set to `AnalyticsEventInput.UNAUTHENTICATED_USER` when no user is signed in.
 
 ### Event with Context
 
@@ -28,8 +29,13 @@ Pass a `context_json` object for per-event debug data. The serialized payload is
     )
 ```
 
+`contextJson` is a `JsonElement` — build it with `buildJsonObject { … }`. An object over 1 KiB of UTF-8 JSON is dropped from the event before sending.
 
 
+
+### AnalyticsEventInput Fields
+
+`AnalyticsEventInput` carries the event row's fields as camelCase properties, each sent under its snake_case name (`action`, `feature`, `route`, `plan`, `tenantId`, `userUlid`, `deviceType`, `osName`, `osVersion`, `browserName`, `browserVersion`, `appVersion`, `contextJson`); a null property is left out. Only `action` is required: `userUlid` is back-filled from the signed-in user (or `UNAUTHENTICATED_USER`), `appVersion` from the client's version, and `contextJson` is a `JsonElement`.
 
 ---
 
@@ -37,6 +43,19 @@ Pass a `context_json` object for per-event debug data. The serialized payload is
 
 The client and server record active users, sessions, database and permission changes, and function, prompt, and integration activity.
 
+### Client-Side Auto Events
+
+All enabled by default. The client automatically emits these lifecycle events:
+
+| Action | Feature | Default | When it fires |
+|--------|---------|---------|---------------|
+| `user_active_daily` | `session` | on | First sign-in on a UTC day, per user |
+| `user_returned` | `session` | on | The app comes back to the foreground (suppressed if a previous `user_returned` fired less than `minResume` ago — default 5 min) |
+| `session_end` | `session` | on | The app first moves to the background, or `destroy()` (records `duration_ms`) |
+| `sync_error` | `sync` | on | A sync or commit fails (rate-limited, default min 30s between events) |
+| `blob_upload_started` | `blobs` | on | Blob upload begins |
+| `blob_upload_succeeded` | `blobs` | on | Blob upload completes |
+| `blob_upload_failed` | `blobs` | on | Blob upload fails |
 
 ### Server-Side Events
 
@@ -73,6 +92,7 @@ Function and prompt events include `duration_ms`. Prompt events also include tok
 ### Offline Persistence and Rate Limiting
 
 Events are buffered on the device and persisted locally, per signed-in user, while offline; persisted events are flushed automatically when the WebSocket reconnects. `logout()` sends the signed-out user's pending events while the socket is up and empties the queue; the rest stay stored for that user, or are deleted by a logout with `wipeLocal`. No event goes out under the next user to sign in, with or without a logout. Don't flush before `logout()`.
+A rate limiter caps emission at **300 events a minute, with no more than 60 in the first 10 seconds of a minute** — events over the cap are dropped silently. No special code needed.
 
 The offline buffer is persisted with a **~1 MiB** cap; when it exceeds the cap the **oldest** events are dropped.
 
@@ -109,6 +129,9 @@ Events are buffered and flushed automatically — including when the WebSocket r
     client.analytics.flush()
 ```
 
+Logged events gather for **100ms** and go out as one batch. Moving to the background, and `client.destroy()`, log `session_end` (unless turned off) and send what is buffered while the socket is up, keeping the rest on the device, so you don't need a manual flush on teardown.
+
+`flush()` returns once the buffered events were handed to the socket, or buffered again and kept on the device when that failed; with no connection it sends nothing. A normal return does not mean the server received them.
 
 ---
 
@@ -146,7 +169,7 @@ await ctx.api.analytics.writeForUser({
 | `durationMs` | No | Recorded in the event's context as `timings.totalMs`. |
 | `metrics` | No | Recorded in the event's context as `metrics`. |
 
-- Function-only route: `POST /app/{appId}/api/analytics/write-for-user`. Any member, admin or owner calling it directly gets `403 FUNCTION_ROUTE_FUNCTION_ONLY`.
+- Function-only route: `POST /app/{appId}/api/analytics/write-for-user`. Any direct API call gets `403 FUNCTION_ROUTE_FUNCTION_ONLY`.
 - A refused write is a `400` carrying `code`: `ANALYTICS_SUBJECT_REQUIRED` (no `userId`), `ANALYTICS_ACTION_REQUIRED` (no `action`), `ANALYTICS_SUBJECT_UNKNOWN` (the subject is not a member of this app).
 
 ---
@@ -177,6 +200,7 @@ Pass `analyticsAutoEvents` to the constructor. All sub-options default to enable
     )
 ```
 
+`AnalyticsAutoEventsConfig` exposes each toggle as a flat field: `dailyAuth`, `returnActive`, `minResume` (a `Duration` before another `user_returned` will fire), `syncErrorsEnabled` + `syncErrorsMinInterval` (also a `Duration`), `blobUploadsStart` / `blobUploadsSuccess` / `blobUploadsFailure`, and `sessionEnd`. The flags gate only the automatic events, never an event the app logs.
 
 ---
 
@@ -223,8 +247,10 @@ primitive analytics user-detail <user-ulid>
 primitive analytics user-detail --anonymous
 primitive analytics user-snapshot <user-ulid>
 
-# Raw event feed (default --window-days 7, --page 0)
-primitive analytics events --window-days 7 --page 0
+# Raw event feed, paged by cursor (default --window-days 7, --limit 50); the
+# output ends with the --cursor of the next page when there is one
+primitive analytics events --window-days 7
+primitive analytics events --window-days 7 --limit 20 --cursor <next-cursor>
 
 # Filter: --where <field><op><value>, repeatable, ANDed (see below)
 primitive analytics events --where action=login --where country!=US --where route^=/api
@@ -238,6 +264,9 @@ primitive analytics events-grouped --group-by country --where feature~chat
 # --source integration|function_invocation|function_run|analytics_relay
 primitive analytics errors-groups --window-days 7 --status-class 5xx
 primitive analytics errors-groups --where source!=integration --where statusClass!=4xx
+# --verbose adds each group's exemplar; a function's group also prints its
+# function (name and id, or "deleted") and the failed invocation's id
+primitive analytics errors-groups --source function_invocation --verbose
 
 # Integration / prompt analytics (default --window-days 30)
 primitive analytics integrations
@@ -263,14 +292,15 @@ Use `analytics prompts` and `analytics integrations` for their respective servic
 
 - The CLI refuses an operator a field does not take, an unknown field, an empty `~`/`^=` value and two `=` filters on one field before sending anything. Use one `=` per field.
 - More than 10 filters (`--user-id`, `--source` and `--status-class` count) is a `400` from the server.
+- A filter the server refuses (`FILTER_UNSUPPORTED`, `FILTER_VALUE_INVALID`) is printed as `message [code] (status)` and the command exits 1.
 
-`--json` prints the endpoint's own payload ([Response shapes](#response-shapes)) for every command except two, which are shaped for the terminal: `analytics events --json` prints the shared inspection envelope `{ items, page, pageSize, totalRows, testUsers }` with each row projected through the operator-facing allowlist, and `analytics overview --json` calls the four separate DAU/WAU/MAU/growth endpoints and prints them as one `{ dau, wau, mau, growth }` object.
+`--json` prints the endpoint's own payload ([Response shapes](#response-shapes)) for every command except two, which are shaped for the terminal: `analytics events --json` prints the shared inspection envelope `{ items, page, pageSize, totalRows, testUsers, hasMore, nextCursor }` with each row projected through the operator-facing allowlist, and `analytics overview --json` calls the four separate DAU/WAU/MAU/growth endpoints and prints them as one `{ dau, wau, mau, growth }` object.
 
 ---
 
 ## Querying Analytics (REST API)
 
-All endpoints require `admin` permission on the app.
+All endpoints require a console admin.
 
 ```text
 # DAU / WAU / MAU / growth — separate endpoints (no combined `/overview`)
@@ -374,7 +404,7 @@ Send each `nextCursor` with the same `windowDays`, filters and `testUsers` as th
 
 - **A page can be shorter than `limit` while `hasMore` is true.** A page ends on a whole second. Stop on `hasMore: false`, not on a short page.
 - **A busy second can repeat one event.** Paging returns each event at most once, except within a single second that holds more than `limit` events, where an event that arrives during the walk can repeat. Events have no id and one-second timestamps. Raise `limit` to 100 to make this rarer, and deduplicate if a repeat matters.
-- **`page` is deprecated.** `page`, and the `rows`, `page`, `page_size`, `total_rows` and `_timing` keys, will be removed. Read `items` and page with `cursor`. `page` cannot be combined with `limit` or `cursor` (`400`).
+- **`page` is deprecated**, and so are the `rows`, `page`, `page_size`, `total_rows` and `_timing` keys. Read `items` and page with `cursor`. `page` cannot be combined with `limit` or `cursor` (`400`).
 
 ### Filtering events / events-grouped
 
@@ -397,7 +427,16 @@ Supported `FIELD`s and the `OPERATOR`s each accepts:
 | `browser` | `is`, `is not`, `contains` |
 | `appVersion` | `is`, `is not`, `contains` |
 
-Example: `?windowDays=7&filter[feature][is]=billing&filter[action][contains]=upgrade`. Unknown fields, unsupported operators, or rejected values are silently dropped.
+Example: `?windowDays=7&filter[feature][is]=billing&filter[action][contains]=upgrade`.
+
+On the admin API (`/admin/api/apps/{appId}/analytics/events` and `…/events/grouped`) a filter the route cannot apply is refused with `400`, after the count check:
+
+| Code | Sent |
+| --- | --- |
+| `FILTER_UNSUPPORTED` | an unknown field, an operator the field does not take, or a `filter[…` key not of the form `filter[<field>][<operator>]` |
+| `FILTER_VALUE_INVALID` | a value with a control character, or a blank `contains` / `starts with` value |
+
+A blank `is` / `is not` value is the blank match. The `/app/{appId}/api/analytics/…` copies drop such a filter and answer unfiltered rows.
 
 ### Gotchas when filtering
 
@@ -416,13 +455,15 @@ Event, grouped-event, and error-group queries accept at most **10 filters**. Mor
 | `first_seen` / `last_seen` | First and latest occurrence, as ISO-8601 timestamps |
 | `exemplar` | Sample with message, scope, and run identifiers, or `null` |
 
-For a function failure, the exemplar's `scope_key` names the function and `run_id` identifies its task run.
+For a function failure, the exemplar's `scope_key` names the function and `run_id` identifies its task run. On the admin API (`/admin/api/apps/{appId}/analytics/errors/groups`) each row also carries `function_name` (the function's key) and `function_id`, and the exemplar carries `invocation_id`; open the failed call with `GET /admin/api/apps/{appId}/functions/{function_id}/logs/{invocation_id}`. Both fields are `null` for a source other than `function_invocation` and `function_run`.
 
 An `analytics_relay` group records tracked events the platform could not store; its exemplar message gives the number dropped.
 
 #### Gotchas when handling error groups
 
-- `exemplar` may be `null`. Fall back to `normalized_title`.
+- `exemplar` may be `null`. Fall back to `normalized_title`; a function group's `function_name` and `function_id` are still set.
+- `function_id` is `null` once the function is deleted or its key belongs to another function. Show the name without a link.
+- `exemplar.invocation_id` is `null` for a failure recorded before the id was stored.
 - HTTP status class is reliable for integration failures. Other sources may have no HTTP status, so filtering by it can omit failures.
 - An empty window returns `rows: []`. Sparse daily buckets do not imply missing data.
 
@@ -451,22 +492,19 @@ These fields are absent (or zero) when the event type doesn't produce them.
 
 ## Finding Expensive Database Queries
 
-Every database read the server answers (record `query`, `count` and `aggregate`, and `ctx.db3(...)` reads in server functions) is recorded with its rows read. Two readers rank them per app; both need app `admin`.
+Every database read the server answers (record `query`, `count` and `aggregate`, and `ctx.db3(...)` reads in server functions) is recorded with its rows read. The reader ranks them per app and needs a console admin.
 
 ```bash
 # Query shapes by rows read (default --window-days 7, --limit 50, --order-by rows-read)
 primitive analytics db3-queries
 primitive analytics db3-queries --window-days 30 --order-by rows-per-returned --json
-# Request wall time and platform storage calls per endpoint and function
-primitive analytics requests --window-days 7
 ```
 
 ```text
 GET /app/{appId}/api/analytics/db3/queries?windowDays=7&limit=50&orderBy=rowsRead
-GET /app/{appId}/api/analytics/requests?windowDays=7&limit=50
 ```
 
-`windowDays` 1–90, `limit` 1–200, `orderBy` `rowsRead` | `rowsPerReturned`; anything else returns `400`. `fresh=1` (the CLI's `--fresh`) skips the five-minute cache. The console shows both tables on the Analytics section's **Database Queries** tab.
+`windowDays` 1–90, `limit` 1–200, `orderBy` `rowsRead` | `rowsPerReturned`; anything else returns `400`. `fresh=1` (the CLI's `--fresh`) skips the five-minute cache. The console shows the table on the Analytics section's **Database Queries** tab.
 
 A row is one query shape from one caller (`endpoint` and `function_id`). The shape names the type, model, `op` and the fields and operators of `filter`, `sort` and `include`, never values: `{ status: "open", total: { $gte: 10 } }` → `status:$eq,total:$gte`; sort `{ createdAt: -1 }` → `createdAt:desc`; an include leg → `Line:hasMany:orderId{status:$eq;}`. Reads differing only in values share a `shape_id`.
 
@@ -478,13 +516,136 @@ A row is one query shape from one caller (`endpoint` and `function_id`). The sha
 | `scanned_calls` | Calls that read rows an index on a filtered field (or sort, or include leg) would have skipped |
 | `function_key` | The function's key, `null` for a direct read or a deleted function |
 
-`requests` rows: `method`, `path` (the route template, such as `/db3/:db3Id/records/:model`), `function_id`, `function_key`, `requests`, `wall_ms_avg`, `wall_ms_p50`, `wall_ms_p95`, `dynamo_calls_per_request`, `dynamo_ms_per_request`, `cold_starts`. A function's calls into the platform appear under the function, authorization included.
-
 ### Gotchas when reading query costs
 
 - Index the shape with the most `scanned_calls` and the highest `rows_read_per_returned` first; compare `cost.rowsRead` on one read before and after registering the index.
 - Rows appear a few minutes after the reads. Poll with `fresh=1`; don't expect a read made a second ago.
 - Device reads of a synced database cost the server nothing and are not recorded. A local development server records nothing, so read the figures on a deployed environment.
+
+---
+
+## Request Performance
+
+`GET analytics/requests` (CLI `primitive analytics requests`, console admin) reports request count, p10/p50/p90/p95/p99 wall time, status classes, error rate and the time per bucket, per endpoint and server function, plus the whole app, each server function's runs and wall time by continent.
+
+```bash
+primitive analytics requests                                # routes view, last 7 days
+primitive analytics requests --show buckets --window-days 30
+primitive analytics requests --show functions --json
+primitive analytics requests --show tasks                   # durable, scheduled and triggered runs
+primitive analytics requests --show steps                   # durable steps
+primitive analytics requests --user 01J8Z9Q4M6N2P3R5S7T9V1W3X5
+```
+
+```text
+GET /app/{appId}/api/analytics/requests?windowDays=7&limit=50&user=01J8Z9Q4M6N2P3R5S7T9V1W3X5
+```
+
+`windowDays` 1–90, `limit` 1–200 (bounds `rows` and `functions` each), `fresh=1` skips the five-minute cache, `user` (optional) is an app user id. `--show` is `routes` (default), `status`, `buckets`, `functions`, `continents`, `tasks` or `steps`.
+
+| Field | Meaning |
+|---|---|
+| `rows[]` | One per `method`, `path` (route template) and `function_id`: `requests`, `wall_ms_avg`, `wall_ms_p10`…`wall_ms_p99`, `status_2xx`…`status_5xx`, `status_other`, `error_rate` (5xx / `covered_requests`), `dynamo_calls_per_request`, `dynamo_ms_per_request`, `cold_starts` |
+| `<bucket>_ms_avg`, `_p50`, `_p95` | On rows, `app` and `functions`, for `platform`, `app_code`, `app_data` (app data and rules), `external`, `other` (time no bucket covered) |
+| `app` | The same figures for the whole app |
+| `functions[]` | `function_id`, `function_key`, `runs`, wall percentiles, `completed`, `failed`, `denied`, `error_rate` (failed / runs), `ctx_calls_per_run`, `ctx_ms_per_run`, `cold_starts`, record figures, buckets; most runs first |
+| Record figures | On `functions` and `tasks`: `rows_handled_avg`, `rows_handled_p50`, `rows_handled_p95` (records the run's database calls returned or applied), `rows_read_avg` (stored rows they read), `wall_ms_per_row_handled` (over runs that handled a record; `null` when none did) |
+| `continents` | `{ min_users: 20, hidden, rows: [{ continent, requests, users, wall_ms_p10…p99 }] }` |
+| `coverage` | `{ layout, requests, covered_requests, covered_from }` |
+| `tasks[]` | Task runs (every durable run; inline runs started by a webhook, tool call or hook) per function: `function_key`, `runs`, wall percentiles, `completed`, `failed`, `error_rate`, `queue_delay_ms_avg`/`_p50`/`_p95`, `retries_avg`, `slices_avg`, `slices_max`, record figures, buckets |
+| `steps[]` | The same, without record figures, per durable `step_name` (ids shown as `:id`) and `step_type` (`function.step`, `function.sleep`, `function.event`) |
+| `user`, `user_resolved` | The filter echoed; `user_resolved` is `false` when the user has no records, `null` without `user` |
+
+### Gotchas when reading request performance
+
+- p10, p90, p99, status classes, `error_rate`, buckets and `continents` count only covered requests (`covered_requests`, recorded with the current record format). They are `null` when there are none; never treat `null` as 0. `wall_ms_avg`, `wall_ms_p50`, `wall_ms_p95` and `requests` on `rows` count every request.
+- `user` that is not a member of the app answers `404` `USER_NOT_FOUND`; blank answers `400`. A member who has not signed in since recording began answers `200` with `user_resolved: false` and empty blocks.
+- A continent with fewer than 20 distinct users is omitted and counted in `continents.hidden`; with `user` set every continent is hidden.
+- To tell a slow function from a busy one, compare `wall_ms_p95` with `wall_ms_per_row_handled`: a steady value per record means the slow runs handled more. Runs recorded before the counts existed read 0 and lower `rows_handled_avg`; shorten `windowDays` to leave them out.
+- A task's wall time excludes time it was hibernated (a long `step.sleep`); `slices` counts the times it ran. A `functions` item counts only `http` and `manual` runs; every other run is in `tasks`.
+
+## Timing Requests on the Client
+
+The client times each request it sends and emits a `requestTiming` event per request; the `performanceReporting` client option sends slow calls and a sample of the rest to the app's performance records, which [Performance Reports](#performance-reports) reads. Fields, options and gotchas: [Performance guide, "Timing calls on the client"](AGENT_GUIDE_TO_PRIMITIVE_PERFORMANCE.md#timing-calls-on-the-client).
+
+## Slow Requests
+
+> **Status: beta.** Beta. Served in production; the API can still change.
+
+The admin API's `GET apps/{appId}/analytics/slow-requests` (CLI `primitive analytics slow`) lists sampled examples of requests and server function runs slower than their threshold, each with its request id (the response's `cf-ray` header without the `-<colo>` suffix), buckets and causes. Thresholds are 500 ms unless set with `primitive perf threshold set` (`PUT perf/thresholds`, console admin).
+
+```bash
+primitive analytics slow --order-by wall-ms --window-days 30
+primitive analytics slow --user 01J8Z9Q4M6N2P3R5S7T9V1W3X5 --json
+primitive analytics slow --kind task                       # request | function | task | step
+primitive perf threshold set /users/:userId/basic 800      # route template
+primitive perf threshold set nightly-report 5000           # function key
+primitive perf threshold set nightly/fetch 30000           # <functionKey>/<stepName> (durable step)
+primitive perf threshold set nightly/sync-:id 30000        # a step named sync-<id>, as recorded
+primitive perf threshold unset nightly-report
+primitive perf threshold list
+```
+
+```text
+GET /admin/api/apps/{appId}/analytics/slow-requests?windowDays=7&limit=50&orderBy=time|wallMs&user=<userId>&kind=task
+GET /app/{appId}/api/perf/thresholds        → { default_ms: 500, routes, functions, steps }
+PUT /app/{appId}/api/perf/thresholds        { routes?, functions?, steps? }  (value ms, or null to remove)
+```
+
+| Field | Meaning |
+|---|---|
+| `rows[]` | `request_id`, `at`, `kind` (`request`, `function`, `task`, `step`), `method`, `path`, `function_id`, `function_key`, `trigger`, `status` (requests) or `run_status` (runs), `wall_ms`, `buckets` (`platform_ms`, `app_code_ms`, `app_data_ms`, `external_ms`, `other_ms`), `slowest_cause`, `causes[]` (`{ cause, ms }`, up to five), `location`, `cold_start`, `psn_id`, `sample_interval` |
+| Task and step rows | Also `slow_reason` (`threshold`, `queue_delay` or `baseline`), `queue_delay_ms`, `retries`, `slice_count`, `baseline_p95_ms`, and on steps `step_name`, `step_type`; `null` on request and function rows. `request_id` is the run id |
+| Function and task rows | Also `rows_read` and `rows_handled`; `null` on request and step rows |
+| `baseline` | `{ from, to, judged_from, min_runs: 20, margin: 0.5 }`: runs after `judged_from` (the last `min(windowDays, 7)` days) are judged against the p95 from `from` to `to`; `baseline_groups_truncated` is `true` past 100 judged functions or steps |
+| `examples_only`, `notice` | Always `true`, and the server's statement that the rows are sampled examples |
+| `user`, `user_resolved` | As on `analytics/requests`; under `user` every row's `psn_id` is `null` |
+
+`PUT` merges: named entries are set, `null` removes, unnamed entries stay. Values are whole ms from 1 to 86,400,000; at most 200 entries. Refusals are `400` with `PERF_THRESHOLD_INVALID`, `PERF_THRESHOLD_UNKNOWN_ROUTE` (not a route template), `PERF_THRESHOLD_UNKNOWN_FUNCTION` or `PERF_THRESHOLD_LIMIT`; `409` `PERF_THRESHOLDS_CONFLICT` asks you to send the change again.
+
+### Gotchas when listing slow requests
+
+- The rows are a sample, never a complete list: do not count slow requests from them, and do not conclude a request was fast because it is missing. `analytics/requests` gives counts and latency percentiles per route; it does not count slow requests.
+- A threshold change is used at once by the server that took it and, normally, within about a minute by servers handling the app's traffic; an idle server may judge one more request by the old value.
+- A function call is one `function` row judged by the function's threshold; its invoke request is not listed. A route threshold applies to every method of the template.
+- A function run's cause is the operation and the call's target: `db3.records.query orders/LineItem` (`(untyped)/LineItem` with no type), `integrations.call stripe`. A cause is at most 96 bytes and shows 6 or more digits in a row as `:id`, so two long names with the same start, or two models that differ only in such digits, can share one. `timing.calls[].target` in the function log keeps the names as they are.
+- `causes` is `[]` when the companion record was not kept; `slowest_cause` is still set. Task and step rows have no causes.
+- Tasks and steps are never judged by the 500 ms default: only by their own override, a queue delay over 60 s, or (with no override) over 1.5× their baseline p95 with at least 20 baseline runs. A sleep or event wait is never listed.
+- Step names are recorded with ULIDs and UUIDs as `:id`, emails as `:email` and declared secret values redacted; key a step override by that form. Other identifiers are recorded as written: keep personal data out of step names.
+
+## Performance Reports
+
+`primitive perf report` (`GET perf/reports`, console admin) prints the app's stored performance reports: a daily one built at 06:00 UTC for the day before, a weekly one on Mondays and a monthly one on the 1st, each named by its period's UTC start date and kept for the life of the app.
+
+```bash
+primitive perf report                                      # the newest daily report, Markdown
+primitive perf report --period week --date 2026-12-07      # one report; --date is the period's start
+primitive perf report --period month --list --limit 12     # stored dates, newest first
+primitive perf report --json                               # the report's JSON
+```
+
+```text
+GET /app/{appId}/api/perf/reports?period=day|week|month&before=YYYY-MM-DD&limit=1..100
+    → { period, reports: [{ period, date, bytes, generated_at }], next_before }
+GET /app/{appId}/api/perf/reports/{period}/{date}[?format=md]
+```
+
+| Field | Meaning |
+|---|---|
+| `headline` | `requests`, `error_rate` (5xx over all), `client_error_rate` (4xx), `wall_ms_p50` to `wall_ms_p99`, and `previous` and `change` against the previous report (`null` when none is stored) |
+| `slowest_routes`, `slowest_functions` | The five highest by p95, with each bucket's `_ms_avg` and `_ms_p95`, `cold_starts` and `low_volume` (under 20 requests or runs); functions carry `kind` (`function` or `task`) and `function_key` |
+| `regressions[]` | `subject`, `wall_ms_p95`, `previous_wall_ms_p95`, `change_ms`, `change_ratio`, `bucket_moved`, `bucket_change_ms`: p95 up by more than 20% and 50 ms |
+| `slow_examples[]` | Up to four sampled examples from the period: `request_id`, `kind`, `time`, `subject`, `wall_ms`, `buckets`, `causes`, `slow_reason` |
+| `actions[]` | `rule`, `kind` (`action` or `explanation`), `subject`, `message`, `evidence`. Rules: `db3_scan`, `serial_ctx_calls`, `external_host`, `document_load`, `rule_evaluation` (actions); `placement`, `cold_start`, `platform_regression` (explanations; `evidence.issue` is the tracking issue number or `null`) |
+| `coverage`, `comparison` | Covered request counts, as on `analytics/requests`; `previous_date` and whether that report was `found` |
+
+Refusals: `400` `PERF_REPORT_INVALID` (unknown period or format, or a date that is not the period's start; the answer names the start), `404` `PERF_REPORT_NOT_FOUND`.
+
+### Gotchas when reading reports
+
+- `next_before` pages the listing back by date; it is `null` once the page reaches the oldest stored report. A page can be empty while `next_before` is set.
+- A period with no request or function run has no report: an app's first report arrives the day after its first traffic.
+- Deleting an app deletes its reports; when they cannot be deleted the delete answers `500` `APP_PERF_REPORTS_DELETE_FAILED` and keeps the app, so send it again.
 
 ---
 

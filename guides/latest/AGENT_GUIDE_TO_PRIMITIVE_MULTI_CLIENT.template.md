@@ -55,7 +55,7 @@ platform = "ios"
 | Per app — at the repo root | Per client — in its directory |
 |---|---|
 | `primitive/config.json` (environments, app ID) | Generated code (models, function invokers) |
-| `primitive/<env>/` server config | Runtime connection settings (`.env`, `primitive.json`) |
+| `primitive/<env>/` server config | Runtime connection settings, written by each build: `/__primitive/app.json` (web), `primitive.json` (Swift), `BuildConfig` (Android) |
 | `primitive/<env>/db3-types/*.toml` (database schemas) | Dependencies, build and test config |
 | App secrets and config vars | Deploy configuration |
 | The app-wide `AGENTS.md` | The client's own `AGENTS.md` |
@@ -93,7 +93,7 @@ primitive env use staging   # this machine's selection (gitignored local state)
 primitive -e prod config diff
 ```
 
-Both clients resolve runtime connection settings from the shared project configuration. Keep any client-specific overrides consistent with that environment.
+Each client's build resolves its runtime connection settings from the shared project configuration.
 
 ### Which tree codegen reads
 
@@ -103,7 +103,7 @@ The templates' codegen reads the tree of the environment a build targets. When o
 
 - With `codegenEnvironment` set, the Swift `bao-codegen.json` must name paths under that tree: `scripts/generate-models.sh` stops on an entry under another environment's tree.
 - The key must name an environment in `primitive/config.json`; every CLI command and both codegen scripts stop on any other value. `primitive env remove` drops it with its environment.
-- An older CLI drops the key when it rewrites `primitive/config.json` (`env add`, `env remove`); use `primitive-admin` 1.4.0 or newer, the first CLI that keeps it.
+- An older CLI drops the key when it rewrites `primitive/config.json` (`env add`, `env remove`); use `primitive-admin` 1.4.0 or newer.
 
 ## AGENTS.md ownership
 

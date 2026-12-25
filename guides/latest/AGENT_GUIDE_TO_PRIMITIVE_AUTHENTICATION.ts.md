@@ -10,7 +10,7 @@ Use the client’s authentication APIs to sign users in, restore sessions, and s
 | Email sign-in | One email carrying a 6-digit code and, optionally, a sign-in link (15 min expiry) |
 | Passkey | WebAuthn for returning users (requires existing account) |
 
-Each method must be enabled in the Admin Console. Check availability with `getAuthConfig()` before showing UI.
+Each method is turned on under `[auth]` in `app.toml` (see the provider toggles row in Server App Settings ↔ Client Contract). Check availability with `getAuthConfig()` before showing UI.
 
 ## Client Setup (no template required)
 
@@ -206,7 +206,7 @@ Handle `PASSKEY_USER_VERIFICATION_FAILED` by asking the user to retry and comple
 
 Gate email sign-in UI on `emailSignInEnabled` from `getAuthConfig()`.
 
-The exported `AUTH_CODES` constant covers: `ADDED_TO_WAITLIST`, `INVITATION_REQUIRED`, `DOMAIN_NOT_ALLOWED`, `INVALID_TOKEN`, `TOKEN_EXPIRED`, `PASSKEY_NOT_ENABLED`, `PASSKEY_RP_NOT_CONFIGURED`, `PASSKEY_USER_VERIFICATION_FAILED`, `MAGIC_LINK_NOT_ENABLED`, `WAITLIST_ENTRY_UPDATED`, `INVITE_TOKEN_INVALID`. A bad invite token — invalid, expired, or already redeemed — always answers `INVITE_TOKEN_INVALID`. The server may also return `RATE_LIMITED`, `OTP_MAX_ATTEMPTS`, `RESERVED_EMAIL_FOR_ADMIN`, and `GOOGLE_OAUTH_MISCONFIGURED` (the selected Google client's `clientSecret` does not resolve to a stored app secret — an operator fix, not a user one; only the web flow returns it, since a PKCE sign-in is not failed closed on an unresolvable stored value — it still needs the same fix, it just fails at Google as `INVALID_TOKEN` instead) — compare those as string literals.
+The exported `AUTH_CODES` constant covers: `ADDED_TO_WAITLIST`, `INVITATION_REQUIRED`, `DOMAIN_NOT_ALLOWED`, `INVALID_TOKEN`, `TOKEN_EXPIRED`, `PASSKEY_NOT_ENABLED`, `PASSKEY_RP_NOT_CONFIGURED`, `PASSKEY_USER_VERIFICATION_FAILED`, `MAGIC_LINK_NOT_ENABLED`, `WAITLIST_ENTRY_UPDATED`, `INVITE_TOKEN_INVALID`. A bad invite token — invalid, expired, or already redeemed — always answers `INVITE_TOKEN_INVALID`. The server may also return `RATE_LIMITED`, `OTP_MAX_ATTEMPTS`, `RESERVED_EMAIL_FOR_ADMIN`, `AUTH_USER_DISABLED`, `EMAIL_NOT_VERIFIED` (Sign in with Google or Apple refused because the provider reports the account's email as unverified), and `GOOGLE_OAUTH_MISCONFIGURED` (the selected Google client's `clientSecret` does not resolve to a stored app secret — an operator fix, not a user one; only the web flow returns it, since a PKCE sign-in is not failed closed on an unresolvable stored value — it still needs the same fix, it just fails at Google as `INVALID_TOKEN` instead) — compare those as string literals.
 
 The same `AuthError` codes apply to `emailSignInRequest`/`magicLinkVerify`, the `passkey*` methods, and the OAuth code exchange — `handleOAuthCallback` and the static `exchangeOAuthCode` reject with `AuthError` too, so a Google sign-in that lands on the waitlist arrives as `err.code === AUTH_CODES.ADDED_TO_WAITLIST` rather than as message text.
 
@@ -222,11 +222,11 @@ Set authentication fields in the environment’s `app.toml`, then run `primitive
 | `googleClients[<type>].redirectUris` | The Google callback is validated against the entries, and the matching one SELECTS the client used for the exchange — a URI listed by no entry returns 400 `Invalid redirect URI`, and a URI may appear in only one entry. | `[auth.google.clients.<type>].redirectUris` in `app.toml` → `config push` (non-localhost must be https) |
 | `emailRedirectUris` | The sign-in-link allow-list. **Fail-closed**: with an empty or missing list the sign-in email carries the code alone; a target that misses a non-empty list is rejected 400 `Invalid redirect URI`. New apps are seeded with the localhost dev callback. `http`/`https` match by origin; a custom scheme matches on scheme + authority, so `myapp://` covers `myapp://oauth/callback` but no other scheme or host. | `[auth].emailRedirectUris` in `app.toml` → `config push` |
 | `baseUrl` | Used for links in auth emails / redirects. | `[app].baseUrl` in `app.toml` → `config push` |
-| Provider toggles | What `getAuthConfig()` reports. | `[auth]` in `app.toml` (`googleOAuthEnabled`, `emailSignInEnabled`, `passkeyEnabled` + `[auth.passkeys]`) → `config push`. |
+| Provider toggles | What `getAuthConfig()` reports. | `[auth]` in `app.toml` → `config push`: `googleOAuthEnabled`, `emailSignInEnabled`, `passkeyEnabled` (with a relying party under `[auth.passkeys]`), and `appleSignInEnabled` with `appleAudiences = ["<bundle-id>"]` (`hasApple` then reports true). |
 
 **CORS misconfiguration blocks bootstrap.** When the serving origin is missing from `corsAllowedOrigins`, the browser blocks the client's bootstrap refresh (`POST …/api/auth/refresh` → 403, no `access-control-allow-origin`): `initializeClient` throws `initializeClient refresh failed (network)` before `getAuthConfig()` is reached, and the template app's login surfaces the error. Fix by adding the serving origin to `[cors].allowedOrigins` and running `primitive config push --only app`; inspect with `primitive apps get`. Common triggers: serving on a non-default port, or a newly deployed domain.
 
-Dev → prod checklist: in `app.toml`, add the production origin to `[cors].allowedOrigins`, set `[app].baseUrl`, add the production OAuth callback to the `redirectUris` of the Google client that will redirect there (`[auth.google.clients.web]` for a browser), and add the production sign-in-link callback to `[auth].emailRedirectUris`; run `primitive config push`; then re-check `getAuthConfig()` reports the expected methods.
+Dev → prod checklist: in `app.toml`, add the production origin to `[cors].allowedOrigins`, set `[app].baseUrl`, add the production OAuth callback to the `redirectUris` of the Google client that will redirect there (`[auth.google.clients.web]` for a browser), add the production sign-in-link callback to `[auth].emailRedirectUris`, and, with passkey sign-in on, add a relying party for the production host, `[auth.passkeys."<host>"]` with a `name`; run `primitive config push`; then re-check `getAuthConfig()` reports the expected methods.
 
 ---
 
@@ -338,7 +338,7 @@ const { token } = await client.handleOAuthCallback(code, state);
 
 A request with no `Sec-Fetch-*` and no `Origin` (native clients, servers) is trusted. Server code that calls these routes for a browser must therefore:
 
-1. Check the browser's request first: validate a single-use OAuth `state` bound to the browser session that started the sign-in (refuse it missing, mismatched or reused), or accept only the app's guarded programmatic exchange, as `refuseUntrustedProxyRequest` in the template's `worker.js` does.
+1. Check the browser's request first: validate a single-use OAuth `state` bound to the browser session that started the sign-in (refuse it missing, mismatched or reused), or accept only the app's own requests, as the auth proxy module (`createAuthProxy` from `js-bao-wss-client/auth-proxy`) does.
 2. Then call the route from server code. A server-to-server request carries no browser `Sec-Fetch-*` or `Origin`.
 
 Removing the browser's headers alone is not a fix. Without step 1 it hides the navigation from the API and leaves the sign-in open to login-CSRF: an attacker's callback link signs the user in to the attacker's account.
@@ -546,30 +546,9 @@ await client.signInWithGoogle();
 
 ---
 
-## Per-App User Disable
+## Disabled Users
 
-Admins can disable a user's access to a single app without deleting their global user account. The `AppUser` record carries:
-
-| Field | Meaning |
-|---|---|
-| `status` | `"active"` or `"disabled"`. Missing/null is treated as `"active"`. |
-| `disabledAt` | Timestamp the user was disabled. |
-| `disabledBy` | `adminId` that performed the disable. |
-
-When `status === "disabled"`:
-
-- Every auth-completion endpoint (OAuth callback, magic-link verify, OTP verify, and any other sign-in path) rejects with `AUTH_USER_DISABLED` before issuing tokens.
-- The user's open WebSocket connections are force-disconnected by the server's connection layer.
-- Existing access tokens are revoked; in-flight task runs the user started are terminated.
-
-Admin endpoints (admin token required):
-
-```http
-PUT /admin/api/apps/{appId}/users/{userId}/disable
-PUT /admin/api/apps/{appId}/users/{userId}/enable
-```
-
-The admin console exposes the same toggles. App code does not need to special-case disabled users — the platform rejects them before they get an authenticated session. Make sure error UIs render `AUTH_USER_DISABLED` differently from generic auth errors so the user knows to contact an admin.
+A user a console admin has disabled for the app is refused by every sign-in method (OAuth callback, email code or link, passkey) with `AUTH_USER_DISABLED`, before any token is issued. App code does not need to special-case disabled users: they never get an authenticated session. Render `AUTH_USER_DISABLED` differently from generic auth errors so the user knows to contact an admin. Disabling and enabling a user, and what a disable revokes, are in the Users and Groups guide ([Looking up users](AGENT_GUIDE_TO_PRIMITIVE_USERS_AND_GROUPS.md#looking-up-users)).
 
 ---
 
@@ -611,7 +590,7 @@ const sub = client.db3.subscribe(id);          // before await client.waitForAut
 
 ## Headless Sign-In (Access Token)
 
-A Node script, cron job or CI step signs in with an app access token (`prim_…`) passed as `token` — no browser, no password, no refresh cookie. Mint it for the user the job runs as with `primitive tokens create --name <name> --user <userId>` and keep it in a secret. `--ttl <duration>` (`m`/`h`/`d`/`w`/`mo`/`y`) sets an expiry; without it the token never expires. `primitive tokens list` and `primitive tokens revoke <token-id>` manage existing tokens.
+A Node script, cron job or CI step signs in with an app access token (`prim_…`) passed as `token` — no browser, no password, no refresh cookie. Mint it for the user the job runs as with `primitive tokens create --name <name> --user <userId|email>` and keep it in a secret. `--ttl <duration>` (`m`/`h`/`d`/`w`/`mo`/`y`) sets an expiry; without it the token never expires. `primitive tokens list --user <userId|email>` and `primitive tokens revoke <token-id>` manage existing tokens. All three take the `admin` scope, so ask the user to run `primitive login --step-up --scope admin` first.
 
 ```typescript
   let client;
@@ -690,7 +669,89 @@ const client = await initializeClient({
 
 `baseUrl` must be a same-origin worker that forwards `/auth/*` and `/oauth/callback` to `/app/:appId/api/auth/*`. When configured, `magicLinkVerify`, `otpVerify`, `handleOAuthCallback`, `logout`, and the OAuth-code static helper all route through the proxy.
 
-The proxy sets the session cookie, so it must answer only the app's own pages. The template's `worker.js` forwards a request only when `Sec-Fetch-Site` is `same-origin` and it is not a navigation (`Sec-Fetch-Mode` not `navigate`, `Sec-Fetch-Dest` not `document`). Without Fetch Metadata it refuses a foreign `Origin`, and forwards a `GET` to `oauth/callback` only with the header `X-Js-Bao-OAuth-Exchange: 1`, which the client sends. Anything else gets `403` and is not forwarded. A hand-written proxy must apply the same rule; keep a copied `worker.js` in step with the template's.
+The proxy sets the session cookie, so it must answer only the app's own pages: forward a request only when `Sec-Fetch-Site` is `same-origin` and it is not a navigation (`Sec-Fetch-Mode` not `navigate`, `Sec-Fetch-Dest` not `document`). Without Fetch Metadata it refuses a foreign `Origin`, and forwards a `GET` to `oauth/callback` only with the header `X-Js-Bao-OAuth-Exchange: 1`, which the client sends. Anything else gets `403` and is not forwarded. The auth proxy module (`createAuthProxy` from `js-bao-wss-client/auth-proxy`, which Primitive hosting and the template's `deploy-examples/cloudflare/` Worker mount) forwards only requests whose `Sec-Fetch-Site` is `same-origin`, or, without Fetch Metadata, whose `Origin` is its own.
+
+---
+
+## Offline Grants
+
+While a user is signed in and online, `enableOfflineAccess` stores an offline grant for them on the device. Later, with no network, `unlockOffline` signs that user in from the grant without a token: their user ID is set and their local data opens. A grant lasts `ttlDays` days (1 to 30, default 14).
+
+```typescript
+  // Signed in and online: store a grant that lasts 30 days.
+  const result = await client.enableOfflineAccess({ ttlDays: 30 });
+  console.log("offline access enabled:", result.enabled);
+
+  // Later, with no network: sign the grant's user in from the device.
+  const unlocked = await client.unlockOffline();
+```
+
+- **Enabling** needs a browser and a client that is not in `offline` mode; it throws otherwise. It emits `offlineAuth:enabled`.
+- **Unlocking** answers `false` when no usable grant is stored. On success it emits `offlineAuth:unlocked` and pins `networkMode` to `offline` until the network returns.
+- **Managing the grant:** `getOfflineGrantStatus()` answers `{ available, expiresAt, daysLeft, method }`, `renewOfflineGrantOnline()` replaces the grant while online, and `revokeOfflineGrant()` or `logout({ revokeOffline: true })` removes it.
+
+### Protecting the grant
+
+`enableOfflineAccess({ allowPinFallback: true, pinProvider })` stores a grant that only the user's PIN unlocks; nothing about the user is stored readable without it. The app shows its own PIN screen and answers the PIN from `pinProvider`: once when the grant is stored, before the request, and once per unlock. With no network, `unlockOffline(pinProvider)` then makes that user the client's, and `getOfflineGrantStatus().method` is `"pin"`.
+
+```typescript
+  // Signed in and online: protect the grant with a PIN.
+  const result = await client.enableOfflineAccess({
+    allowPinFallback: true,
+    pinProvider: choosePin, // your PIN screen; asked once, before the request
+  });
+  if (!result.enabled) {
+    console.log("offline access not enabled:", result.reason); // "pin_required": no PIN
+  }
+
+  // Later, signed out and offline: the PIN unlocks the grant.
+  const unlocked = await client.unlockOffline(askPin);
+  // false on a wrong PIN (offlineAuth:failed reason "pin_incorrect"): ask again.
+```
+
+- **No PIN:** with no `pinProvider`, or one that answers `""`, `enableOfflineAccess` sends no request, stores nothing and returns `{ enabled: false, reason: "pin_required" }`.
+- **Launch:** a PIN grant is never unlocked at launch; call `unlockOffline(pinProvider)` from your PIN screen.
+- **Renewal:** `renewOfflineGrantOnline(pinProvider)` needs the PIN the grant was stored with, and keeps it.
+- **Refusals:** `unlockOffline` returns `false`, emits `offlineAuth:failed` with one of these reasons and leaves the grant stored:
+
+| `reason` | When | What the app does |
+|---|---|---|
+| `pin_required` | A PIN grant and no PIN provider | Pass a PIN provider |
+| `pin_incorrect` | A wrong or empty PIN | Ask for the PIN again |
+| `invalid_grant` | The stored grant cannot be read | Ask the user to sign in online and enable offline access again |
+| `expired` | The grant's expiry has passed | Ask the user to sign in online and enable offline access again |
+| `interrupted` | A sign-out, a new token or a change of the stored grant came while the PIN was asked | Call `unlockOffline(pinProvider)` again if the user still wants to |
+
+
+## Offline Launch
+
+A launch that can't reach the server, or with `navigator.onLine` false, starts as the user who last signed in on the device, with no token, whether or not `persistJwtInStorage` is on. `initializeClient` resolves, `getUserId()` answers that user, `isAuthenticated()` is true, and the user's local stores and stored databases are bound and readable. `getAuthState().offline` and the `auth:state` payload's `offline` are true while a user is known and no token is held.
+
+```typescript
+  const client = await initializeClient({
+    apiUrl: "https://primitiveapi.com",
+    wsUrl: "wss://primitiveapi.com",
+    appId: "YOUR_APP_ID",
+  });
+
+  // Offline, the last signed-in user is resumed with no token: `offline` is true.
+  const { authenticated, offline, userId } = client.getAuthState();
+  if (authenticated && userId) showApp(userId, offline);
+  else showSignIn();
+
+  // `offline` turns false once the client reconnects as the same user.
+  client.on("auth:state", (state) => {
+    if (state.authenticated && state.userId) showApp(state.userId, state.offline);
+    else showSignIn();
+  });
+```
+
+- **Who is resumed:** only the last user signed in on the device. With `autoUnlockOfflineOnInit` (default `true`) the launch unlocks that user's own stored offline grant (`offlineAuth:unlocked` fires); a grant for another user is ignored. With no usable grant, or the option `false`, the user is resumed from the device's record when they were online within the past 7 days; otherwise the launch is signed out.
+- **Protected grants:** a `pin` or `largeBlob` grant is the only way in for its user. A `pin` grant is never unlocked at launch (no PIN to ask for), so the launch is signed out.
+- **Reconnect:** when the server is reachable, the client refreshes as the same user: `auth-success` and `auth:state` (`offline: false`) fire, the socket connects, and no database is released, so writes made offline are sent.
+- **Ending it:** only a refresh answered 401, `logout()` or `setToken(null)`. The 401 emits one `auth-failed` and an unauthenticated `auth:state`. Afterwards no offline launch resumes that user or unlocks their grant by itself until a token is applied again; an explicit `unlockOffline()` still works.
+
+**Watch out when gating the sign-in screen:** gate it on `authenticated`, not on holding a token, and don't send the user to sign-in on a network error. Read `offline` to show that the app is working from the device's data.
 
 ---
 
@@ -863,7 +924,7 @@ Every user listing marks these accounts with `testUser: true` and filters them w
 
 **Invite-only apps: pre-create the member.** A fresh derived address on an invite-only app is gated at the email step (`INVITATION_REQUIRED` / `ADDED_TO_WAITLIST`) before any code is accepted. For CI, skip the invitation flow: `primitive users create <base>+primitivetest-<x>@<domain>` adds the membership directly (no invitation email), and the OTP sign-in with `"000000"` then proceeds as an existing member (the response's `isNewUser` is `false` — pre-created members can't exercise new-user flows).
 
-**Entitlement-gated features: grant via a property write.** When features key off a [user property](AGENT_GUIDE_TO_PRIMITIVE_USER_PROPERTIES.md) (subscription tier, feature flags), an app owner or admin sets the test user's state directly — `primitive users set-properties <userId> --data '{...}'`.
+**Entitlement-gated features: grant via a property write.** When features key off a [user property](AGENT_GUIDE_TO_PRIMITIVE_USER_PROPERTIES.md) (subscription tier, feature flags), a console admin sets the test user's state directly — `primitive users set-properties <userId> --data '{...}'`.
 
 **Don't use this in production user flows.**
 
