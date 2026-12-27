@@ -31,7 +31,7 @@ export default defineFunction({
 
 Set `title`, `body`, and `target.userId`. `channels` defaults to `["in-app"]`; add `"ios"` or `"android"` for push. `expiresAt` removes the inbox entry after an ISO date without affecting push delivery.
 
-Check `results` for each requested channel. A result can be delivered, failed, skipped, or invalidated. For push, inspect `tokenAttempts` when some devices need a retry.
+Check `results` for each requested channel. A result can be delivered, failed, skipped, or invalidated. For push, inspect `tokenAttempts` when some devices need a retry. A push to a disabled user is `skipped` with `skipReason: "recipient-disabled"`, while `"in-app"` still delivers; once they are enabled, sending again with the same `idempotencyKey` delivers the push.
 
 A resolved call is not full delivery: check `results[].status` per channel. Inside a task run, put the send inside a `step.do` so a replay does not repeat it, and still set `idempotencyKey` — a step retried after a partial failure then re-sends only the channels (and push tokens) that still need it.
 

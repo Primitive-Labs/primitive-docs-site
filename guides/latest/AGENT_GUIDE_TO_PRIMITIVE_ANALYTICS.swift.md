@@ -74,7 +74,7 @@ The platform emits these from the server. No client code at all.
 |--------|---------|------|
 | `session.refreshed` | `auth` | JWT refresh succeeds |
 | `document.created` | `documents` | Database created |
-| `document.deleted` | `documents` | Database deleted (record writes are not individually evented) |
+| `document.deleted` | `documents` | Database deleted (db3 views are not recorded, and record writes are not individually evented) |
 | `document.tag_added` | `documents` | Tag added |
 | `document.tag_removed` | `documents` | Tag removed |
 | `access_request.created` | `documents` | User requested access to a database |
@@ -96,6 +96,8 @@ The platform emits these from the server. No client code at all.
 | `revoked` | `token` | API token revoked |
 
 Function and prompt events include `duration_ms`. Prompt events also include token counts and provider-reported cost when available. A missing cost is unknown, not zero.
+
+`device_type` (`desktop` or `mobile`), `os_name` and `browser_name` come from the `User-Agent` of the request an event was made on; each is `unknown` when that names none (a script, a scheduled run), and `os_version` and `browser_version` are always empty. `integration.invoke` is the exception: its `device_type` is `runtime`, or `admin-ui` for a call an admin made, and its `os_name` and `browser_name` are always `unknown`.
 
 
 ### Offline Persistence and Rate Limiting
@@ -466,6 +468,8 @@ Event, grouped-event, and error-group queries accept at most **10 filters**. Mor
 | `exemplar` | Sample with message, scope, and run identifiers, or `null` |
 
 For a function failure, the exemplar's `scope_key` names the function and `run_id` identifies its task run. On the admin API (`/admin/api/apps/{appId}/analytics/errors/groups`) each row also carries `function_name` (the function's key) and `function_id`, and the exemplar carries `invocation_id`; open the failed call with `GET /admin/api/apps/{appId}/functions/{function_id}/logs/{invocation_id}`. Both fields are `null` for a source other than `function_invocation` and `function_run`.
+
+Integration failures are grouped by call. On the admin API an `integration` group's `call` is `{ method, path, function_key, upstream_error_code }`: `path` has `:id` in place of ids, `function_key` is the function that made the call, and `upstream_error_code` is the error code from the external API's JSON response (such as `card_declined`), or `null` when it sent none. `call` is `null` for other sources. When the platform cannot check the path for secrets (the integration is not active, or a secret the function declares cannot be read), `path` is the integration's allowed path that covers the call, such as `/orders/*`, and `upstream_error_code` is `null`.
 
 An `analytics_relay` group records tracked events the platform could not store; its exemplar message gives the number dropped.
 

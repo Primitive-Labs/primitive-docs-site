@@ -523,15 +523,13 @@ the provider's call (see its model documentation): an unsupported value fails
 each run with the provider's message, `upstreamStatus: 400` and
 `PROMPT_UPSTREAM_REJECTED`.
 
-`maxTokens` bounds the completion differently per provider:
-
-- **Gemini** — sent as `generationConfig.maxOutputTokens`, which bounds
-  reasoning tokens and the answer together. A reasoning-enabled config can
-  spend the whole budget thinking before any answer text; the run reports
-  `truncated: true`, and with `outputFormat = "json"` it fails as
-  `PROMPT_OUTPUT_TRUNCATED`. Size `maxTokens` for the reasoning you expect
-  plus the answer, and check `metrics.reasoningTokens` against it.
-- **OpenRouter** — sent as `max_tokens`.
+`maxTokens` bounds reasoning tokens and the answer together. It is sent as
+`generationConfig.maxOutputTokens` on Gemini and as `max_tokens` on
+OpenRouter. A model that reasons can spend the whole limit thinking before any
+answer text; the run reports `truncated: true`, and with
+`outputFormat = "json"` it fails as `PROMPT_OUTPUT_TRUNCATED`. Size
+`maxTokens` for the reasoning you expect plus the answer, and check
+`metrics.reasoningTokens` against it.
 
 ## Retrying a failed call
 

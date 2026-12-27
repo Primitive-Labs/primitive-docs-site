@@ -56,9 +56,25 @@ A refusal's `details` is the same object without `allowed`, plus `appId` and `ov
 
 For a build with `__primitive/build.json`, `deploy` never uploads the build's generated `.well-known/apple-app-site-association`. It renders the target environment's document from `iosAppId` in `primitive/config.json` and serves it as `application/json`.
 
+The document claims the emailed sign-in link. To open the iOS app from other paths, list them under `universalLinks` at the top level of `primitive/config.json`; they apply to every environment with `iosAppId`, in the build's document and the deployed one:
+
+```json
+"universalLinks": [
+  { "path": "/accounts", "query": { "tab": "connections" } },
+  { "path": "/invite/*" }
+]
+```
+
+| Key | Rule |
+|---|---|
+| `path` | required; starts with `/`, at most 256 characters, no `?` or `#`; `*` is a wildcard; `/oauth/callback` is refused |
+| `query` | optional; up to 4 items, each name at most 64 characters and each value at most 128; `*` matches anything, including a missing or empty item; `?*` requires a non-empty value |
+
+At most 32 entries; any other key in an entry is refused. Deploy reads the list at deploy time, so an edit needs no rebuild on Primitive hosting; another host serves the build's copy, so rebuild. A CLI that does not know the key drops it when it rewrites the file (`primitive env add`): upgrade `primitive-admin` everywhere first.
+
 | File at the path | Target environment | Outcome | `--json` `associationDocument` |
 |---|---|---|---|
-| generated, or none | sets `iosAppId` | target's document published | `{ status: "generated", environment, iosAppId }` |
+| generated, or none | sets `iosAppId` | target's document published | `{ status: "generated", environment, iosAppId }`, plus `universalLinks: <count>` when entries are declared |
 | generated, or none | no `iosAppId` (or machine-local) | nothing published | `{ status: "none", reason: "no_ios_app_id" }` |
 | generated, or none | `--app` outside the project | nothing published | `{ status: "none", reason: "app_outside_project" }` |
 | your own (no Primitive marker) | no `iosAppId` | uploaded unchanged | `{ status: "own_file" }` |

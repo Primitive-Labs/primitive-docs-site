@@ -169,16 +169,13 @@ See the [Server Functions guide](AGENT_GUIDE_TO_PRIMITIVE_SERVER_FUNCTIONS.md#qu
 
 ## Existing apps
 
-An app whose user index has not been built yet starts with no index: `primitive users index status` answers a `null` generation and no shards. The index fills itself in the background — the first property write opens it holding only that one user, and revalidation adds the rest over time; `primitive users index rebuild` (after the step-up) builds a complete index now — so a non-`null` generation doesn't by itself mean the index is complete. Until it is, `query`/`count`/`aggregate` can answer an empty or a partial page, count or aggregate rather than erroring — a real filter can silently look like it matches none or only some of the real members. A [walk](AGENT_GUIDE_TO_PRIMITIVE_SERVER_FUNCTIONS.md#walking-every-user) is stricter: `forEachBatch` refuses to start with `409 USER_INDEX_NOT_READY`.
+An app whose user index has not been built yet starts with no index: `primitive users index status` answers a `null` generation and no shards. The index fills itself in the background — the first property write opens it holding only that one user, and revalidation adds the rest over time; `primitive users index rebuild` builds a complete index now — so a non-`null` generation doesn't by itself mean the index is complete. Until it is, `query`/`count`/`aggregate` can answer an empty or a partial page, count or aggregate rather than erroring — a real filter can silently look like it matches none or only some of the real members. A [walk](AGENT_GUIDE_TO_PRIMITIVE_SERVER_FUNCTIONS.md#walking-every-user) is stricter: `forEachBatch` refuses to start with `409 USER_INDEX_NOT_READY`.
 
 ```bash
 primitive users index status            # Generation: none yet → no index
-primitive login --step-up --scope admin # a plain login lacks the admin scope; run this first
-primitive users index rebuild           # builds a complete index now, needs the admin scope
+primitive users index rebuild           # builds a complete index now
 primitive users index reconcile --wait  # checks every member against the live record
 ```
-
-See [Admin access](AGENT_GUIDE_TO_PRIMITIVE_CONFIGURATION.md#admin-access-scopes-step-ups-and-ci-sessions) for the step-up prompt.
 
 ## Gotchas
 

@@ -567,11 +567,11 @@ The scopes are `read`, `write`, `admin`, `data:read` and `data:write`:
 
 | Scope | Allows |
 |---|---|
-| `read` | Listing and reading configuration, groups, collections and their members, a database's own row, and the databases and documents a user holds or was given |
-| `write` | Changing configuration, setting and deleting secrets, raising the protection level, deleting an `internal` app you're an admin of, deploying and activating functions and prompts, changing groups, collections and their members, creating and renaming databases, moving who holds a database, group or collection |
+| `read` | Listing and reading configuration, a member's access tokens and MCP connections (never a token's value), groups, collections and their members, a database's own row, and the databases and documents a user holds or was given |
+| `write` | Changing configuration, setting and deleting secrets, raising the protection level, deleting an `internal` app you're an admin of, deploying and activating functions and prompts, changing groups, collections and their members, creating and renaming databases, moving who holds a database, group or collection, inviting users, revoking a member's access tokens and MCP connections, rebuilding, reconciling and setting the limits of the user index |
 | `data:read` | Reading database records, files and sharing (admin API, app API, WebSocket) |
 | `data:write` | Changing database records and files, sharing a database |
-| `admin` | Deleting `default` and `protected` apps, users and (with `data:write`) databases, removing collaborators, minting, listing and revoking a member's access tokens, hard deletes, lowering the protection level from `protected` |
+| `admin` | Deleting `default` and `protected` apps, users and (with `data:write`) databases, removing collaborators, minting a member's access tokens, creating a member's MCP connections, hard deletes, lowering the protection level from `protected` |
 
 None implies another; a command needs every scope its route declares. The
 data scopes guard direct access only: a token holding `write` can deploy and

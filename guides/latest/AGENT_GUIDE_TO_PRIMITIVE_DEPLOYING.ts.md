@@ -61,7 +61,7 @@ A static host meets that contract with its files and the fallback rule alone, ca
 **Watch out when hosting it yourself:**
 
 - **No proxy:** the refresh token is the API's own `SameSite=None; Partitioned` cookie on the API's domain. A browser without `Partitioned` support (per MDN: before Safari 18.4, and Safari 18.5–26.1) blocks it as third-party, and the user signs in again once the hour-long access token expires.
-- **Proxy on Cloudflare:** every Worker's outbound request to another zone reaches the API from the same address, so a failed sign-in through any Cloudflare-hosted proxy counts against one shared bucket at the app it targets — 20 failed verifies in an hour refuse sign-in for every one of that app's users until the window resets. A proxy on another host shares a bucket the same way, per its own outgoing address.
+- **Proxy:** every sign-in reaches the API from the proxy's address (on Cloudflare, one address for all Workers), so failures share one count: 20 failed verifies in an hour refuse sign-in for every user of the app. Set a proxy secret, below, to count each user's own address.
 
 ### Example: Cloudflare Workers
 
@@ -85,6 +85,22 @@ pnpm exec wrangler deploy       # uploads worker.js and ../../dist
 curl https://<origin>/__primitive/app.json
 primitive config push --env prod --only app
 ```
+
+#### Count sign-in limits per user
+
+Store one value as the app secret `PRIMITIVE_AUTH_PROXY_SECRET` and as the Worker secret of the same name; `worker.js` sends it with the browser's address:
+
+```bash
+SECRET="pap_$(openssl rand -hex 32)"
+primitive secrets set PRIMITIVE_AUTH_PROXY_SECRET --value "$SECRET" --env prod
+cd deploy-examples/cloudflare
+printf %s "$SECRET" | pnpm exec wrangler secret put PRIMITIVE_AUTH_PROXY_SECRET
+```
+
+- The value is `pap_` plus at least 32 characters of `A-Z a-z 0-9 . _ ~ + / = -`, at most 256 in all.
+- Rotate by setting a new value in both places. Turn it off with `primitive secrets delete PRIMITIVE_AUTH_PROXY_SECRET` and `wrangler secret delete PRIMITIVE_AUTH_PROXY_SECRET`. Changes take up to about two minutes to apply; until both values match, users share one count.
+- In your own proxy, pass `edge: { token, clientAddress }` to `createAuthProxy`, per request. Take `clientAddress` from the connection or a header the host sets itself (Cloudflare's `cf-connecting-ip`), never one a browser can set.
+- An app secret set while configuration references the name is refused `409 AUTH_PROXY_SECRET_REFERENCED`; see [App Secrets](AGENT_GUIDE_TO_PRIMITIVE_APP_SECRETS.md).
 
 #### Roll back
 

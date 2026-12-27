@@ -109,7 +109,7 @@ no endpoint renders any other sign-in template, so that removal holds.
 
 The iOS template sends code-only emails by default. To add a link:
 
-- **With a web app:** set the environment’s `webUrl`, allow-list its `/oauth/callback` URL, and set `iosAppId`. Deploy the association document before enabling the `applinks:` entitlement. The template receives universal links through `.onContinueUserActivity` and custom schemes through `.onOpenURL`.
+- **With a web app:** set the environment’s `webUrl`, allow-list its `/oauth/callback` URL, and set `iosAppId`. Deploy the association document before enabling the `applinks:` entitlement. To open the app from other web paths, add `"universalLinks": [{ "path": "/accounts", "query": { "tab": "connections" } }]` at the top level of `primitive/config.json`; `routePlatformLink(_:)` returns those URLs as `.notAPlatformLink(url)`. A hand-written document must require `"magic_token": "?*"` on `/oauth/callback`: `*` also matches a missing token, and takes the Google OAuth redirect into the app. The template receives universal links through `.onContinueUserActivity` and custom schemes through `.onOpenURL`.
 - **Without a web app:** add `<scheme>://oauth/callback` to `[auth].emailRedirectUris`, then add the `PrimitiveOAuthRedirectURI` key to `Info-Partial.plist` with that same URI. Init supplies the scheme registration.
 
 Without the template, a client sends scheme links when `options.auth.oauthRedirectUri` is `<scheme>://oauth/callback` and that URL is in `[auth].emailRedirectUris`.
@@ -610,11 +610,11 @@ While a user is signed in and online, `enableOfflineAccess` stores an offline gr
 
 - **Enabling** throws `JsBaoError` `.invalidArgument` in `.offline` mode. `EnableOfflineAccessOptions(preferBiometric: true)` stores the grant behind Face ID / Touch ID, which `unlockOffline()` then asks for.
 - **Unlocking** behaves as described under [Offline Launch](#offline-launch).
-- **Managing the grant:** `client.auth.offlineGrantStatus` answers its availability, expiry and method, `renewOfflineGrant(options:)` replaces the grant while online, and `revokeOfflineGrant()` removes it.
+- **Managing the grant:** `client.auth.offlineGrantStatus` answers its availability, expiry and method, `renewOfflineGrant(options:)` replaces the grant while online, and `revokeOfflineGrant()` or `logout(options: LogoutOptions(revokeOffline: true))` removes it.
 
 ### Protecting the grant
 
-`enableOfflineAccess(options: EnableOfflineAccessOptions(allowPinFallback: true, pinProvider: ...))` stores a grant that only the user's PIN unlocks; nothing about the user is stored readable without it. The app shows its own PIN screen and answers the PIN from `pinProvider`: once when the grant is stored, before the request, and once per unlock. With no network, `unlockOffline(pinProvider:)` then makes that user the client's, as `unlockOffline()` does for any other grant, with `offlineIdentity?.method` `"pin"`.
+`enableOfflineAccess(options: EnableOfflineAccessOptions(allowPinFallback: true, pinProvider: ...))` stores a grant that only the user's PIN unlocks; nothing in the grant is readable without it. The app shows its own PIN screen and answers the PIN from `pinProvider`: once when the grant is stored, before the request, and once per unlock. With no network, `unlockOffline(pinProvider:)` then makes that user the client's, as `unlockOffline()` does for any other grant, with `offlineIdentity?.method` `"pin"`.
 
 ```swift
   // Signed in and online: protect the grant with a PIN.
@@ -631,8 +631,13 @@ While a user is signed in and online, `enableOfflineAccess` stores an offline gr
   // false on a wrong PIN (OfflineAuthFailedEvent reason "pin_incorrect"): ask again.
 ```
 
-- **No PIN:** with no `pinProvider`, or one that answers `""`, `enableOfflineAccess` sends no request, stores nothing and returns `EnableOfflineAccessResult(enabled: false, reason: "pin_required")`.
-- **Renewal:** `renewOfflineGrant(options:)` keeps the PIN protection: without `allowPinFallback` and a `pinProvider` it returns `false` and keeps the stored grant; with them it stores the new grant under the PIN the provider answers.
+Add `preferBiometric: true` to store the grant behind Face ID / Touch ID, and keep the PIN for devices with no usable biometrics. The result's `method` says which was stored, `"largeBlob"` or `"pin"`, and `unlockOffline(pinProvider:)` opens either.
+
+- **No usable biometrics:** `preferBiometric` without `allowPinFallback` then sends no request, leaves any stored grant and returns `EnableOfflineAccessResult(enabled: false, reason: "biometric_unavailable")`.
+- **No PIN:** when the PIN would protect the grant and there is no `pinProvider`, or one that answers `""`, `enableOfflineAccess` sends no request, stores nothing and returns `EnableOfflineAccessResult(enabled: false, reason: "pin_required")`.
+- **Renewal:** `renewOfflineGrant(options:)` never stores less protection than the stored grant has, and keeps its retention unless the options state one. A biometric grant stays biometric with no options and no prompt. A PIN grant needs `allowPinFallback` and a `pinProvider`, whose PIN protects the new grant. When the protection cannot be kept, it returns `false` and leaves the stored grant.
+- **Sign-out:** `retention: OfflineRetentionOptions(preserveOnSignOut: false)` makes every `logout()` remove the grant. With `true`, or no `retention`, a plain `logout()` keeps it.
+- **User changes:** when the user signs out or another signs in before the grant is stored, nothing is stored: `enableOfflineAccess` throws `JsBaoError` `.unavailable` and `renewOfflineGrant` returns `false`.
 - **Refusals:** `unlockOffline(pinProvider:)` and `unlockOffline()` return `false`, emit `OfflineAuthFailedEvent` with one of these reasons and leave the grant stored:
 
 | `reason` | When | What the app does |
@@ -641,8 +646,11 @@ While a user is signed in and online, `enableOfflineAccess` stores an offline gr
 | `pin_incorrect` | A wrong or empty PIN | Ask for the PIN again |
 | `invalid_grant` | The stored grant cannot be read | Ask the user to sign in online and enable offline access again |
 | `expired` | The grant's expiry has passed | Ask the user to sign in online and enable offline access again |
-| `interrupted` | A sign-out, a new token or a change of the stored grant came while the PIN was asked | Call `unlockOffline(pinProvider:)` again if the user still wants to |
+| `biometric_cancelled` | The user dismissed Face ID / Touch ID | Offer to try again, or to sign in online |
+| `interrupted` | A sign-out, a new token or a change of the stored grant came while the PIN or Face ID / Touch ID was asked | Call `unlockOffline(pinProvider:)` again if the user still wants to |
 | `pin_unverified` | A `pin` grant stored without PIN protection; it never unlocks | Ask the user to sign in online and enable offline access again |
+
+The PIN keeps the grant's email and name encrypted; it does not encrypt the user's local documents or databases. The client also keeps a last-user record in the app's storage, with the user ID and, when the token carries them, the email and name, unencrypted.
 
 
 ## Offline Launch

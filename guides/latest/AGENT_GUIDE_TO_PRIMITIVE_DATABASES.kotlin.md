@@ -990,16 +990,53 @@ A refusal is remembered on the device: the copy refuses writes (`WRITE_ACCESS_DE
 A resident copy answers reads and takes writes while unsubscribed or offline; writes queue and send at the next subscribe, in order. `db3.create` for the user's own synced database (no `custodian`) resolves at once, online or offline, with `pendingCreate` true in the state, and the client saves it under the same id in the background (`db3:created`, or `db3:create-failed` with its `id`, keeping its records). A refusal only the server decides (`DB3_TYPE_NOT_FOUND`, `DB3_TYPE_REFUSED`) arrives as that event, never as a rejection of `create`. A create overlapped by a change of signed-in user (another user's sign-in, a sign-out) rejects `INVALID_ARGUMENT` with the reason `identity-changed` and keeps nothing; create again under the new user. Await `client.db3.commitCreate` with the id to get the server's answer (`created`, or `refused` with the reason; a refused create is tried again), and `client.db3.cancelPendingCreate` drops a create the server doesn't have yet, sending nothing; `client.db3` calls that ask the server about the database (`delete` included) wait for the commit on their own, rejecting `PENDING_CREATE` offline or after 30 s; drop an unwanted pending create with `cancelPendingCreate`, not `delete`.
 
 
-**Offline write deadline.** A device may write offline for 7 days by default (`largeDocumentWindowDays` in `app.toml` `[app]`, 1–14). Each sync gives the copy a deadline from the server; while the database isn't `live` the state (and its `stored()` entry) reports `offlineWrites: { deadline, expired }`, kept on the device, and `db3:write-deadline` (`{ id, deadline, phase }`) fires once with `approaching` 24 hours before it and once with `expired` when it passes. Past the deadline a new write to a copy that isn't `live` throws `DOCUMENT_OFFLINE_WINDOW_EXPIRED` (`details.scope: "local"`, `details.deadline`) before anything changes on the device; reads keep working, writes made earlier stay queued, and writes work again once `live`.The server still decides at reconnect, not the deadline: a write reaching it before the deadline is not refused for the window, so writes still queued when the deadline passes can be refused once the device reconnects, and so can any write after a window shortened in `app.toml` while the device was offline or a changed device clock.
+**Offline write deadline.** A device may write offline for 7 days by default (`largeDocumentWindowDays` in `app.toml` `[app]`, 1–14). Each sync gives the copy a deadline from the server; while the database isn't `live` the state (and its `stored()` entry) reports `offlineWrites: { deadline, expired }`(`Db3OfflineWrites`, `deadline` in epoch milliseconds), kept on the device, and `db3:write-deadline` (`{ id, deadline, phase }`; `JsBaoEvent.Db3WriteDeadline`) fires once with `approaching` 24 hours before it and once with `expired` when it passes. Past the deadline a new write to a copy that isn't `live` throws `DOCUMENT_OFFLINE_WINDOW_EXPIRED` (`details.scope: "local"`, `details.deadline`) before anything changes on the device; reads keep working, writes made earlier stay queued, and writes work again once `live`.`JsBaoClientOptions`: `offlineWriteDeadlineLead` (a `Duration`, default 24 h) and `offlineWriteDeadline = Db3OfflineWriteDeadline.REPORT` to let late writes apply for the server to judge.The server still decides at reconnect, not the deadline: a write reaching it before the deadline is not refused for the window, so writes still queued when the deadline passes can be refused once the device reconnects, and so can any write after a window shortened in `app.toml` while the device was offline or a changed device clock.
 
 ```kotlin
-    client.events.filterIsInstance<dev.primitive.jsbao.JsBaoEvent.Db3WriteDeadline>().collect { event ->
+    client.events.filterIsInstance<JsBaoEvent.Db3WriteDeadline>().collect { event ->
         when (event.phase) {
-            "approaching" -> ui.warn("Reconnect before ${event.deadline} to keep editing ${event.db3Id} offline.")
-            "expired" -> ui.warn("Reconnect to keep editing ${event.db3Id}: new changes can't be saved until then.")
+            Db3WriteDeadlinePhase.APPROACHING ->
+                ui.warn("Reconnect before ${Instant.ofEpochMilli(event.deadline)} to keep editing ${event.db3Id} offline.")
+            Db3WriteDeadlinePhase.EXPIRED ->
+                ui.warn("Reconnect to keep editing ${event.db3Id}: new changes can't be saved until then.")
         }
     }
 ```
+
+**Writes that come back after the window.** A write the server refuses for the window (`DOCUMENT_OFFLINE_WINDOW_EXPIRED`, `DOCUMENT_EPOCH_FROZEN`) is re-sent by default (`Db3StaleWrites.RESEND`), guarded on the row it was written over (the device's last-synced base, advanced by this device's own earlier writes — the same comparisons a [condition](#writes) uses: `$eqStrict` for a boolean/number, `$notContains` for a missing string-set member). It applies whole, in its original order, when nothing invalidates it: nobody changed a field it set, changed the presence of a string-set member it added or removed, deleted a record it patched or incremented, or created a record with the id it creates (an increment only needs the record to still exist; a create only needs no record with its id; deleting a record already gone is a no-op). No write applies partially.
+
+A write that fails that check goes to the resolver registered with `client.onStaleWriteConflict(resolver)` (same slot as `client.setStaleWriteResolver(resolver)`, `null` to clear it), called once per judging pass with every save in conflict (`StaleWriteConflictEvent(documentId, conflicts)`, each `StaleWriteConflict(saveId, records, waiting)` with a `StaleWriteConflictRecord(model, id, base, mine, current, fields, reason)` per record the save touches; `reason` a `StaleWriteReason`: `CHANGED`, `DELETED`, `EXISTS`, `UNSUPPORTED`, `AMBIGUOUS`, set only on records in conflict). Answer each named save with `StaleWriteResolution.mine(saveId)` (re-send as is, over what others wrote; a record someone else deleted is created again), `.theirs(saveId)` (drop it) or `.merged(saveId, records)`, each record a `StaleWriteMergedRecord.Values(model, id, values)` or `.Delete(model, id)` (replace it with a write to just the listed records; it's guarded against `current`, and the resolver is called again if that guard fails). Until the resolver returns, the affected rows show this device's values; a save it leaves out, or every save when it throws, enters the conflict list instead.
+
+```kotlin
+    client.onStaleWriteConflict { event ->
+        event.conflicts.map { conflict ->
+            when (conflict.records.firstOrNull()?.reason) {
+                StaleWriteReason.DELETED, StaleWriteReason.UNSUPPORTED, StaleWriteReason.AMBIGUOUS -> StaleWriteResolution.theirs(conflict.saveId)
+                else -> StaleWriteResolution.mine(conflict.saveId)
+            }
+        }
+    }
+```
+
+With no resolver, a conflicting save's rows revert to `current` and it waits in `client.staleWriteConflicts(documentId)` until answered with `client.resolveStaleWriteConflicts(documentId, resolutions)` (same answers as the resolver). The list survives a restart, belongs to the signed-in user, and is cleared by `logout(LogoutOptions(wipeLocal = true))`; it can be read and answered while the database isn't open (the answer is applied at its next open); writes made after a conflict apply normally and don't clear it, and later writes on the same records wait behind it (`waiting` on its entry) until it's answered.
+
+```kotlin
+    val conflicts = client.staleWriteConflicts(documentId)
+    val answers = conflicts.map { conflict ->
+        val task = conflict.records.first()
+        val mine = task.mine
+        val current = task.current
+        if (task.reason == StaleWriteReason.CHANGED && mine != null && current != null) {
+            val values = JsonObject(mine + ("title" to (current["title"] ?: JsonNull)))
+            StaleWriteResolution.merged(conflict.saveId, listOf(StaleWriteMergedRecord.Values(task.model, task.id, values)))
+        } else {
+            StaleWriteResolution.theirs(conflict.saveId)
+        }
+    }
+    client.resolveStaleWriteConflicts(documentId, answers)
+```
+
+A `confirm = true` save stays suspended through a re-send and a registered resolver, returning once the write applies (as sent or merged) and throwing `StaleWriteDiscarded` on `theirs` or `StaleWriteUnresolved` (carrying `saveId`) once a save with no resolver is listed. `UNSUPPORTED` means the guard can't be sent (an unsupported comparison, or one too large to check) — it still goes to resolution, never applied unguarded or dropped. `AMBIGUOUS` means the write may have already reached the server before going offline and carries an increment, so whether it applied can't be told (one with no increment counts as applied once its values already match, with nothing re-sent). `JsBaoClientOptions(staleWrites = Db3StaleWrites.REFUSE)` keeps every such write going to `JsBaoEvent.Db3WriteRefused` instead, with no re-send, resolver or conflict list.
 
 `setRetentionPolicy` with `maxDocs` keeps at most that many of the copies `stored()` lists, subscribed ones included, evicting the least recently used first (`db3:evicted` with `reason: "retention"`). A copy's last use is the later of its last open and the end of its last subscription (a dispose, a sign-out, or the client shutting down). A subscribed copy, one with unsent writes and one still being created (`pendingCreate`) are never evicted and still count, so the device may keep more. `maxBytes` never removes a database copy. `maxDocs` is a positive integer; leave it unset for no cap. `0`, a negative or a non-integer is refused with `INVALID_ARGUMENT`, and the policy stays as it was.
 `client.evictAllLocal()` evicts every copy `stored()` lists except subscribed ones and local-only databases, unsent writes discarded (`JsBaoEvent.Db3Evicted`); `evictAllLocal(EvictAllLocalOptions(onlySynced = true))` also keeps a copy with unsent writes or still being created.

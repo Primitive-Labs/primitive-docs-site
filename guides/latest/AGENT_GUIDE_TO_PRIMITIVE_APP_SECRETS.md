@@ -54,6 +54,32 @@ Prefer integration references when the secret is an API credential. Read it
 in function code only when the function needs the value itself, such as when
 computing a signature.
 
+## The auth proxy secret
+
+For an app that serves its own front end through `createAuthProxy`, set
+`PRIMITIVE_AUTH_PROXY_SECRET` and give the proxy the same value, so sign-in
+limits count each user's address instead of the proxy's:
+
+```bash
+primitive secrets set PRIMITIVE_AUTH_PROXY_SECRET --value "pap_$(openssl rand -hex 32)"
+primitive secrets delete PRIMITIVE_AUTH_PROXY_SECRET   # turns it off
+```
+
+- The value is `pap_` plus at least 32 characters of `A-Z a-z 0-9 . _ ~ + / = -`,
+  at most 256 in all; anything else is refused `400 AUTH_PROXY_SECRET_INVALID`.
+- Setting a value while configuration references the name is refused
+  `409 AUTH_PROXY_SECRET_REFERENCED` with `references`, storing nothing. Remove
+  the references and set it again; a summary-only edit and a delete still work.
+  `503 AUTH_PROXY_SECRET_UNVERIFIED` means a function's stored code could not be
+  read to check it: retry, or push or archive the function the message names.
+- Activating a function version that reads it is refused
+  `409 RESERVED_SECRET_REFERENCE` unless the active version already does. Any
+  version whose stored code can't be read answers `503 FUNCTION_GRANTS_UNREADABLE`.
+- Rotate by setting a new value here and in the proxy. A change takes up to
+  about two minutes to apply everywhere.
+
+See [Deploying](AGENT_GUIDE_TO_PRIMITIVE_DEPLOYING.md) for the proxy's side.
+
 ## Config vars
 
 ```bash
@@ -93,15 +119,16 @@ owning metadata category config before reading
   reference while retaining the old one for the grace period.
 - Removing a var from `vars.toml` deletes it on the next push without `--prune`.
   Pull takes server values; `--force` deliberately overwrites server changes.
-- `PRIMITIVE_TURNSTILE_SECRET` holds the app's Turnstile secret and is
-  reserved: saving a new reference to it from any surface above is refused
+- `PRIMITIVE_TURNSTILE_SECRET` holds the app's Turnstile secret and
+  `PRIMITIVE_AUTH_PROXY_SECRET` its auth proxy's; both are reserved: saving a
+  new reference to either from any surface above is refused
   `400 RESERVED_SECRET_REFERENCE`; `config push` reports a function file whose
-  `capabilities` newly name it before anything is applied. `secrets list` and
+  `capabilities` newly name one before anything is applied. `secrets list` and
   `secrets set` print a conflict for each reference saved before
   (`reservedConflicts` with `--json`, plus `reservedConflictsTruncated: true`
   when the scan stopped at 1,000 objects of a kind), and
-  `primitive secrets references PRIMITIVE_TURNSTILE_SECRET` lists them; move
-  that value to another key.
+  `primitive secrets references <KEY>` lists them; move that value to another
+  key.
 - CEL can read only declared keys; an undeclared or dynamic reference is refused
   at save. For optional vars, check `'KEY' in vars` before reading.
 

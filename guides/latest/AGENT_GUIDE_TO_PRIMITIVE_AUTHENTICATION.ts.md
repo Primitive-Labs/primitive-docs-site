@@ -590,7 +590,7 @@ const sub = client.db3.subscribe(id);          // before await client.waitForAut
 
 ## Headless Sign-In (Access Token)
 
-A Node script, cron job or CI step signs in with an app access token (`prim_…`) passed as `token` — no browser, no password, no refresh cookie. Mint it for the user the job runs as with `primitive tokens create --name <name> --user <userId|email>` and keep it in a secret. `--ttl <duration>` (`m`/`h`/`d`/`w`/`mo`/`y`) sets an expiry; without it the token never expires. `primitive tokens list --user <userId|email>` and `primitive tokens revoke <token-id>` manage existing tokens. All three take the `admin` scope, so ask the user to run `primitive login --step-up --scope admin` first.
+A Node script, cron job or CI step signs in with an app access token (`prim_…`) passed as `token` — no browser, no password, no refresh cookie. Mint it for the user the job runs as with `primitive tokens create --name <name> --user <userId|email>` and keep it in a secret. `--ttl <duration>` (`m`/`h`/`d`/`w`/`mo`/`y`) sets an expiry; without it the token never expires. `primitive tokens list --user <userId|email>` and `primitive tokens revoke <token-id>` manage existing tokens on a plain login, except that revoking on a `protected` app needs `primitive login --step-up --scope write --app <app-id>`. `tokens create` takes the `admin` scope, so ask the user to run `primitive login --step-up --scope admin` first.
 
 ```typescript
   let client;
@@ -692,7 +692,7 @@ While a user is signed in and online, `enableOfflineAccess` stores an offline gr
 
 ### Protecting the grant
 
-`enableOfflineAccess({ allowPinFallback: true, pinProvider })` stores a grant that only the user's PIN unlocks; nothing about the user is stored readable without it. The app shows its own PIN screen and answers the PIN from `pinProvider`: once when the grant is stored, before the request, and once per unlock. With no network, `unlockOffline(pinProvider)` then makes that user the client's, and `getOfflineGrantStatus().method` is `"pin"`.
+`enableOfflineAccess({ allowPinFallback: true, pinProvider })` stores a grant that only the user's PIN unlocks; nothing in the grant is readable without it. The app shows its own PIN screen and answers the PIN from `pinProvider`: once when the grant is stored, before the request, and once per unlock. With no network, `unlockOffline(pinProvider)` then makes that user the client's, and `getOfflineGrantStatus().method` is `"pin"`.
 
 ```typescript
   // Signed in and online: protect the grant with a PIN.
@@ -709,9 +709,20 @@ While a user is signed in and online, `enableOfflineAccess` stores an offline gr
   // false on a wrong PIN (offlineAuth:failed reason "pin_incorrect"): ask again.
 ```
 
-- **No PIN:** with no `pinProvider`, or one that answers `""`, `enableOfflineAccess` sends no request, stores nothing and returns `{ enabled: false, reason: "pin_required" }`.
+Add `preferBiometric: true` to protect the grant with a passkey on the device (`method` is `"largeBlob"`), and keep the PIN for where no passkey can protect it or the user declines. `result.method` says which was stored.
+
+| Options | Stored grant |
+|---|---|
+| neither option | `signed`: unlocks with no prompt |
+| `allowPinFallback`, `pinProvider` | `pin` |
+| `preferBiometric`, `allowPinFallback`, `pinProvider` | `largeBlob`, else `pin` |
+| `preferBiometric` | `largeBlob`, else nothing: `{ enabled: false, reason: "biometric_unavailable" }` |
+
+- **No PIN:** when the PIN would protect the grant and there is no `pinProvider`, or one that answers `""`, `enableOfflineAccess` sends no request, stores nothing and returns `{ enabled: false, reason: "pin_required" }`.
 - **Launch:** a PIN grant is never unlocked at launch; call `unlockOffline(pinProvider)` from your PIN screen.
-- **Renewal:** `renewOfflineGrantOnline(pinProvider)` needs the PIN the grant was stored with, and keeps it.
+- **Renewal:** `renewOfflineGrantOnline(pinProvider)` keeps the grant's protection and retention. It asks for the passkey, or the PIN the grant was stored with, before the request. It returns `false` and keeps the stored grant when that does not open it, or when the signed-in user changes meanwhile.
+- **Sign-out:** `retention: { preserveOnSignOut: false }` makes every `logout()` remove the grant. With `true`, or no `retention`, a plain `logout()` keeps it.
+- **User changes:** `enableOfflineAccess` throws `JsBaoError` with code `UNAVAILABLE` and stores nothing when the signed-in user changes before the grant is stored.
 - **Refusals:** `unlockOffline` returns `false`, emits `offlineAuth:failed` with one of these reasons and leaves the grant stored:
 
 | `reason` | When | What the app does |
@@ -720,7 +731,16 @@ While a user is signed in and online, `enableOfflineAccess` stores an offline gr
 | `pin_incorrect` | A wrong or empty PIN | Ask for the PIN again |
 | `invalid_grant` | The stored grant cannot be read | Ask the user to sign in online and enable offline access again |
 | `expired` | The grant's expiry has passed | Ask the user to sign in online and enable offline access again |
-| `interrupted` | A sign-out, a new token or a change of the stored grant came while the PIN was asked | Call `unlockOffline(pinProvider)` again if the user still wants to |
+| `biometric_cancelled` | The user dismissed the passkey prompt, or the passkey is no longer on the device | Offer to try again, or to sign in online |
+| `biometric_failed` | The passkey could not be read | Offer to try again, or to sign in online |
+| `interrupted` | A sign-out, a new token or a change of the stored grant came while the passkey or the PIN was asked | Call `unlockOffline(pinProvider)` again if the user still wants to |
+
+**Gotchas**
+
+- **Call `enableOfflineAccess` from a user action such as a click when it creates a passkey.** Some browsers refuse a passkey prompt without one.
+- **The new passkey is not a sign-in passkey.** It appears in the user's passkey list as "(offline access)" and the server does not know it. Revoking the grant leaves it there.
+- **The protection gates the unlock, not the data.** It keeps the grant's email and name encrypted; it does not encrypt the user's local documents or databases. The client also keeps a last-user record in browser storage, with the user ID and, when the token carries them, the email and name, unencrypted.
+- **Require a long PIN.** The client does not limit wrong PINs, so a short one can be guessed from a copy of the browser's storage.
 
 
 ## Offline Launch

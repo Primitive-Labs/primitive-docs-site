@@ -385,12 +385,200 @@ its value in the call's result instead of onto a session's artifact.
 connection may call — confining what data a call returns is still the handler's own rights
 check, right after `assertTrigger`, exactly as for a session call.
 
+### Showing a view in the assistant {{ status: decl:agentMcp }}
+
+A marked tool can show its result as a card in an assistant that supports MCP Apps; any other
+assistant shows the same result as text. `view.scriptUrl` names the script that draws the card;
+`viewOnly = true` marks a tool for the card's buttons, not the assistant's model:
+
+```toml
+# primitive/dev/prompts/planner.toml
+[prompt]
+kind = "agent"
+key = "planner"
+displayName = "Planner"
+
+[prompt.agent.mcp]
+instructions = "Propose a change with propose; the member applies it from the card."
+
+[[prompt.agent.mcp.scopes]]
+name = "propose"
+description = "Propose changes to your household's plan"
+
+[[prompt.agent.mcp.scopes]]
+name = "apply"
+description = "Apply a change you approve"
+
+[[prompt.agent.tools]]
+name = "propose"
+description = "Propose a change to the household's plan"
+function = "planner-propose"
+mcp = true
+scope = "propose"
+view = { scriptUrl = "https://app.example.com/mcp-views/proposal.js" }
+
+[[prompt.agent.tools]]
+name = "apply"
+description = "Apply a proposed change"
+function = "planner-apply"
+mcp = true
+scope = "apply"
+viewOnly = true
+
+[[configs]]
+name = "default"
+active = true
+provider = "openrouter"
+model = "anthropic/claude-sonnet-4.5"
+
+[configs.agent]
+systemPrompt = "You help a household plan its budget."
+```
+
+- `view`: a table with one key, `scriptUrl` — absolute `https` (`http` only on
+  `localhost`/`127.0.0.1`), at most 2,048 characters, no fragment, user name or password.
+- `viewOnly`: `true` or `false` (default).
+- Push refuses either on a tool without `mcp = true`. Neither requires the other.
+
+The assistant renders this document, which the platform writes, in a sandbox:
+
+```html
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+</head>
+<body>
+<div id="root"></div>
+<script src="https://app.example.com/mcp-views/proposal.js"></script>
+</body>
+</html>
+```
+
+The script mounts on `#root` and exchanges JSON-RPC messages with the assistant over
+`postMessage`: send `ui/initialize`, then `ui/notifications/initialized`; read the tool's result
+from `ui/notifications/tool-result`; send `tools/call` for a button:
+
+```js
+// public/mcp-views/proposal.js — served by your web app
+(() => {
+  const host = window.parent; // the assistant
+  const pending = new Map();
+  let nextId = 1;
+  let canCall = false; // whether the assistant passes a card's tool calls on
+  const send = (message) => host.postMessage({ jsonrpc: "2.0", ...message }, "*");
+  const request = (method, params) =>
+    new Promise((resolve, reject) => {
+      pending.set(nextId, { resolve, reject });
+      send({ id: nextId++, method, params });
+    });
+
+  function show(result) {
+    const root = document.getElementById("root");
+    if (result.isError) return void (root.textContent = "The proposal could not be made.");
+    const text = document.createElement("p");
+    text.textContent = result.structuredContent.summary; // what the function returned
+    const { code } = result._meta["app.primitive/artifact"]; // what it attached
+    const button = document.createElement("button");
+    button.textContent = canCall ? "Apply" : "This assistant cannot apply it from the card";
+    button.disabled = !canCall;
+    button.onclick = async () => {
+      button.disabled = true;
+      try {
+        const answer = await request("tools/call", { name: "apply", arguments: { code } });
+        const applied = !answer.isError && answer.structuredContent.applied;
+        text.textContent = applied ? "Applied." : "This proposal can no longer be applied.";
+      } catch (error) {
+        text.textContent = `Not applied: ${error.message}`; // for example, the scope was not granted
+      }
+    };
+    root.replaceChildren(text, button);
+  }
+
+  window.addEventListener("message", ({ source, data }) => {
+    if (source !== host || data?.jsonrpc !== "2.0") return;
+    if (data.method === "ui/notifications/tool-result") show(data.params);
+    if (data.method || !pending.has(data.id)) return;
+    const { resolve, reject } = pending.get(data.id);
+    pending.delete(data.id);
+    data.error ? reject(data.error) : resolve(data.result);
+  });
+
+  request("ui/initialize", {
+    protocolVersion: "2026-01-26",
+    appInfo: { name: "proposal-card", version: "1.0.0" },
+    appCapabilities: {},
+  }).then(({ hostCapabilities }) => {
+    canCall = Boolean(hostCapabilities?.serverTools);
+    send({ method: "ui/notifications/initialized" });
+  });
+})();
+```
+
+The `App` class of the `@modelcontextprotocol/ext-apps` package does the same, bundled into the
+script. In the result a card reads, `structuredContent` is the function's output (when it is an
+object), `content[0].text` its JSON, and `_meta["app.primitive/artifact"]` the value passed to
+`attachArtifact()`.
+
+A card's `tools/call` is an ordinary call on the connection: same member in `ctx.user`, same
+`authorize`, same limits, and the called tool's scope must be granted. Without it the endpoint
+answers 403 `MCP_INSUFFICIENT_SCOPE` before app code runs and the card's request fails: show that.
+An assistant passes on a card's calls only when its `ui/initialize` answer has
+`hostCapabilities.serverTools`: without it, still show the result and disable the action.
+
+**Gotchas**
+
+- Ship one classic script with its imports bundled; it is not loaded as an ES module. It may load
+  scripts, styles, images and fonts from its own origin only and make no network request: put
+  what the card needs in the tool's output or artifact.
+- The script's origin needs no `allowedOrigins` entry, while `consentUrl`'s does: only the consent
+  page calls the Primitive API from the browser.
+- `viewOnly` is honored by the assistant, not enforced by the endpoint, and an assistant without
+  MCP Apps may still offer the tool to its model. It does not by itself prove that the member
+  approved the call; when the call must come from the card, require a one-time code.
+
+#### Accepting a call only from the card
+
+The first tool makes a code, keeps it with the proposal and attaches it; the card passes it to
+the second, which refuses a call without it and accepts it once:
+
+```ts
+// functions/planner-propose/index.ts — the handler
+handler: async ({ change }, ctx) => {
+  assertTrigger(ctx, "tool");
+  const code = crypto.randomUUID();
+  const proposal = await saveProposal(ctx.user.userId, change, code); // the code is kept with the proposal
+  await ctx.tool.attachArtifact({ code }); // the card reads it
+  return { summary: proposal.summary };    // the model reads this: never the code
+},
+
+// functions/planner-apply/index.ts — the handler
+handler: async ({ code }, ctx) => {
+  assertTrigger(ctx, "tool");
+  // Finds this member's proposal by its code and spends the code, in one write
+  const proposal = await takeProposal(ctx.user.userId, code);
+  if (!proposal) return { applied: false };
+  await applyChange(proposal);
+  return { applied: true };
+},
+```
+
+The code is only in the result's `_meta`; `content` and `structuredContent` hold the function's
+output, so never return it. The pattern relies on the assistant keeping `_meta` from its model,
+as MCP Apps intends.
+
 ### Connecting an assistant to the endpoint {{ status: area:mcp }}
 
 Each active agent with a `[prompt.agent.mcp]` block has one MCP endpoint,
 `/app/{appId}/mcp/{agentKey}` on the API host, stateless streamable HTTP: `initialize` returns
 `instructions`, `tools/list` returns the marked tools within the connection's granted scopes,
-`tools/call` runs one. Live only while the agent is active and declares `[prompt.agent.mcp]`;
+`tools/call` runs one. When a marked tool sets `view`, `initialize` also declares `resources` and
+the MCP Apps extension (`io.modelcontextprotocol/ui`), `tools/list` links the tool to its view
+(`_meta.ui.resourceUri`, `ui://{agentKey}/{toolName}`), `resources/list` and `resources/read` serve
+the views of tools within the granted scopes (any other URI is JSON-RPC error `-32002`), and
+`resources/templates/list` is empty; with no view, those three answer `-32601`. Live only while the agent is active and declares `[prompt.agent.mcp]`;
 with no marked tool, `tools/list` returns an empty list. An inactive agent's endpoint answers
 404 and keeps its connections.
 
@@ -413,7 +601,9 @@ claude mcp add --transport http advisor <endpoint-url> --header "Authorization: 
 tool; naming a scope the agent does not declare is refused, `400` `MCP_SCOPE_NOT_DECLARED`.
 `--ttl` sets its life, one minute to 30 days, 24 hours by default; it has no refresh token, so
 reconnect with a fresh `create` once it expires. `primitive mcp connections list` reads a
-member's live connections by user; `revoke` ends one by its connection id.
+member's live connections by user; `revoke` ends one by its connection id. A plain login runs
+`list` on any app, and `revoke` on a `default` or `internal` one; on a `protected` app `revoke`
+needs `primitive login --step-up --scope write --app <app-id>`.
 
 Limits, each counted by clock minute (not a rolling 60 s, so a burst across a minute boundary
 can exceed 60 on a connection, or 120 for a member, within 60 s); at 20 or more the platform's
@@ -848,7 +1038,7 @@ primitive prompts tests run-all advisor
 
 | Key | Meaning |
 | --- | --- |
-| `history` | JSON text, oldest first: `user` (`text` and/or `files`), `assistant` (`text` and/or `calls`), `tool` (`callId` with `output` or `error`), `event` (`kind`, `refersTo`, `data`). The last `user` entry is the current turn. |
+| `history` | JSON text, oldest first: `user` (`text` and/or `files`), `assistant` (`text` and/or `calls`), `tool` (`callId` with `output` or `error`), `event` (`kind`, `refersTo`, `data`, `startTurn`). A turn starts at a `user` entry or an `event` with `"startTurn": true`; the last one is the current turn. |
 | `context` | `turn.*` for the round, as a send carries it. |
 | `timezone` | `turn.timezone`; `now` renders in it. |
 | `locale` | `turn.locale`. |
@@ -861,6 +1051,14 @@ text, and `evaluatorPromptKey` judges it with a chat prompt that reads `{{ input
 `{{ output }}`, `{{ calls | json }}` and `{{ history | json }}`. Each run records a `Round completed` check
 with the stop reason and the calls made, and a `Calls <tool>` or `No tool call` check for the
 assertions.
+
+To test the turn a `recordEvent` with `startTurn: true` starts, end the history on that event.
+The case's `context`, `timezone` and `locale` are the turn's, and the assertions apply to it as
+to a turn a message starts:
+
+```json
+{"role": "event", "kind": "applied", "refersTo": "call_1", "data": {"callId": "call_1"}, "startTurn": true}
+```
 
 To test how the agent treats an attached file, put the file in the folder named after the case,
 here `advisor.tests/reads-a-bill/bill.pdf`, and name it on the `user` entry with the media type
@@ -884,16 +1082,17 @@ history = '''[
 context = '{"plan": "Cut dining out by 15%"}'
 ```
 
-The model, and an evaluator prompt, get the files of the last `user` entry. A file on an earlier
-entry reaches the model as the text `[file: <name> (<type>, <N> bytes)]`, as in a session. The
-files follow a send's rules: `config push` refuses a type or size a member could not send, and a
-file the folder does not hold.
+The model, and an evaluator prompt, get the files of the current turn's `user` entry, and none
+when an event starts the turn. A file on an earlier entry reaches the model as the text
+`[file: <name> (<type>, <N> bytes)]`, as in a session. The files follow a send's rules:
+`config push` refuses a type or size a member could not send, and a file the folder does not hold.
 
 ### Watch out when writing a test case
 
 - Answer every call in the history exactly once, right after its assistant entry; write an
   unanswered call as an `error`.
-- Put an event before the last user entry: a live event reaches the model only in a later turn.
+- Put an event without `"startTurn": true` before the entry that starts the current turn: a live
+  event reaches the model only in a later turn. After that entry, the case is refused.
 - A declared `history.function` does not run in a test, so the history goes whole; a
   `maxHistoryChars` cap still applies.
 - Assert a structured answer with `expectedToolCall`; `expectedJsonSubset` is refused on an
