@@ -769,11 +769,12 @@ While a user is signed in and online, `enableOfflineAccess` stores an offline gr
 {{#lang ts}}
 - **Enabling** needs a browser and a client that is not in `offline` mode; it throws otherwise. It emits `offlineAuth:enabled`.
 - **Unlocking** answers `false` when no usable grant is stored. On success it emits `offlineAuth:unlocked` and pins `networkMode` to `offline` until the network returns.
-- **Managing the grant:** `getOfflineGrantStatus()` answers `{ available, expiresAt, daysLeft, method }`, `renewOfflineGrantOnline()` replaces the grant while online, and `revokeOfflineGrant()` or `logout({ revokeOffline: true })` removes it.
+- **Status:** `getOfflineGrantStatus()` answers `{ available, expiresAt, daysLeft, method }` for the signed-in user's stored grant, online or offline, with no prompt. Read it after `initializeClient` resolves, or after `await client.waitForAuthReady()` following a later sign-in. `available` is `false` with no user, no grant or an expired one. When `available` is `true` with no `expiresAt` (a protected grant stored by an older client), renew the grant to get one.
+- **Managing the grant:** `renewOfflineGrantOnline()` replaces the grant while online, and `revokeOfflineGrant()` or `logout({ revokeOffline: true })` removes it.
 
 ### Protecting the grant
 
-`enableOfflineAccess({ allowPinFallback: true, pinProvider })` stores a grant that only the user's PIN unlocks; nothing in the grant is readable without it. The app shows its own PIN screen and answers the PIN from `pinProvider`: once when the grant is stored, before the request, and once per unlock. With no network, `unlockOffline(pinProvider)` then makes that user the client's, and `getOfflineGrantStatus().method` is `"pin"`.
+`enableOfflineAccess({ allowPinFallback: true, pinProvider })` stores a grant that only the user's PIN unlocks; without it, no name, email or token in the grant is readable. The app shows its own PIN screen and answers the PIN from `pinProvider`: once when the grant is stored, before the request, and once per unlock. With no network, `unlockOffline(pinProvider)` then makes that user the client's, and `getOfflineGrantStatus().method` is `"pin"`.
 
 {{ example: auth/offline-grant-protection }}
 
@@ -813,7 +814,8 @@ Add `preferBiometric: true` to protect the grant with a passkey on the device (`
 {{#lang swift}}
 - **Enabling** throws `JsBaoError` `.invalidArgument` in `.offline` mode. `EnableOfflineAccessOptions(preferBiometric: true)` stores the grant behind Face ID / Touch ID, which `unlockOffline()` then asks for.
 - **Unlocking** behaves as described under [Offline Launch](#offline-launch).
-- **Managing the grant:** `client.auth.offlineGrantStatus` answers its availability, expiry and method, `renewOfflineGrant(options:)` replaces the grant while online, and `revokeOfflineGrant()` or `logout(options: LogoutOptions(revokeOffline: true))` removes it.
+- **Status:** `client.auth.offlineGrantStatus` answers `available`, `expiresAt`, `daysLeft` and `method` for the signed-in user's stored grant, online or offline, with no prompt. Read it after `await client.waitForStorageReady()`. `available` is `false` with no user, no grant, an expired one or another user's. `client.auth.hasOfflineGrantStored()` says only whether a grant is on the device, also after a sign-out.
+- **Managing the grant:** `renewOfflineGrant(options:)` replaces the grant while online, and `revokeOfflineGrant()` or `logout(options: LogoutOptions(revokeOffline: true))` removes it.
 
 ### Protecting the grant
 
@@ -921,7 +923,7 @@ A launch whose session refresh can't reach the server starts as the user who las
 {{ example: auth/offline-launch }}
 
 - **Who is resumed:** only the last user signed in on the device. With `JsBaoClientOptions(autoUnlockOfflineOnInit:)` at its default `true`, the launch unlocks that user's own stored offline grant (`OfflineAuthUnlockedEvent`, `offlineIdentity?.method` `"signed"`; a biometric grant asks for Face ID / Touch ID). With no usable grant, or the option `false`, the user is resumed from the device's record (`method: "lastUser"`) when they were online within the past 7 days; otherwise the launch is signed out.
-- **Reconnect:** when the server is reachable, the client refreshes as the same user: `AuthSuccessEvent` and an `AuthStateEvent` with `offline` false fire, the socket connects, and no db3 is released, so writes made offline are sent.
+- **Reconnect:** when the server is reachable, the client refreshes as the same user: `AuthSuccessEvent` and an `AuthStateEvent` with `offline` false fire, the socket connects, and no db3 is released, so writes made offline are sent. With `JsBaoClientOptions(autoNetwork: false)`, call `setShouldConnect(true)` once at launch; the socket then connects when the session returns.
 - **Ending it:** only a refresh answered 401, or `logout()`. The 401 emits `AuthFailedEvent` and an unauthenticated `AuthStateEvent`. Afterwards no offline launch resumes that user or unlocks their grant by itself until they sign in again; an explicit `unlockOffline()` still works.
 - **`unlockOffline()`:** makes `isAuthenticated()` true and binds the user's storage and db3s before it returns. It pins `networkMode` to `.offline` until reachability returns, then puts back the mode it replaced, unless the app called `setNetworkMode` in between.
 
@@ -943,12 +945,14 @@ A launch whose session refresh can't reach the server starts as the user who las
 ```typescript
 await client.logout({
   redirectTo: "/signed-out",
-  wipeLocal: true,         // delete all locally stored database copies + KV cache
+  wipeLocal: true,         // delete all locally stored database copies, their titles and permissions, and the KV cache
   revokeOffline: true,     // also delete the persisted offline grant
   clearOfflineIdentity: true, // default true — drop in-memory offline identity
   waitForDisconnect: true, // wait for WS close before resolving
 });
 ```
+
+With nobody signed in (a launch whose session was refused), `wipeLocal` deletes the data of the last user signed in on the device, local-only databases included.
 
 Logout fires `auth:logout` immediately and `auth:logout:complete` when finished.
 {{/lang}}

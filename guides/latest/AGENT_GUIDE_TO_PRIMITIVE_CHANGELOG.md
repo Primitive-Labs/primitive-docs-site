@@ -33,6 +33,7 @@ User-visible changes in each production release of the Primitive platform, newes
 ### Usage
 
 - `primitive usage top-users`, `usage user` and `usage system` take `--window 7d|30d|90d` (`window` on the usage routes), `top-users` shows what each quantity counts in a `UNIT` column, and `usage get` prints `Metered since`, the earliest month the app can have usage (`meteringStart` on `GET usage`).
+- **Fixed:** Deleting a document takes its storage off the owner's usage, also when the document had not been opened recently.
 
 ### Android client
 
@@ -95,6 +96,7 @@ User-visible changes in each production release of the Primitive platform, newes
 - **Fixed:** In the JavaScript client, a database blob object's `proxyUrl` returns the database's blob download URL, the same as `downloadUrl`, where it returned a documents path.
 - **Fixed:** A web page uploading to an expired signed upload URL gets `403` `SIGNED_UPLOAD_EXPIRED` from `uploadSigned`, where the browser reported a network error.
 - **Fixed:** Deleting a database (`DELETE db3/{db3Id}`, `client.db3.delete`) that can't be reached at that moment answers `503` `DOCUMENT_UNAVAILABLE` with `Retry-After`, having deleted nothing, where it sometimes answered `500`; send the delete again.
+- **Fixed:** In the JavaScript and Swift clients, a database the device holds takes an access level that changed while the device was away when it reconnects, whether or not the app is subscribed to it, where it kept the old level until the app subscribed.
 
 ### Agents
 
@@ -125,8 +127,12 @@ User-visible changes in each production release of the Primitive platform, newes
 - The Swift client unlocks the last signed-in user's stored offline grant at an offline launch, as the JavaScript client does; `JsBaoClientOptions(autoUnlockOfflineOnInit: false)` turns that off. In both clients only that user's grant is considered. `unlockOffline()` binds the user's storage and databases before it returns, and the network mode it pins to offline is put back when the network returns, unless the app set a mode itself.
 - In the JavaScript client, after `logout()` or a refresh the server rejects, an offline launch no longer unlocks a stored offline grant by itself: the user signs in again, or the app calls `unlockOffline()`.
 - In the Swift client, each user's database copies are kept apart on the device: another user signing in keeps the previous user's unsent writes, hidden from the new user, and they are sent when that user signs in again.
+- The login page asks an invited console admin for their name when they first sign in with an emailed code or link, and the login is approved once they give it. An admin who already has an account is not asked.
 - **Fixed:** Sign in with Apple accepts an identity token signed by any key Apple publishes, where every sign-in was refused with 401 `APPLE_IDENTITY_INVALID`.
+- **Fixed:** In the Swift client with `autoNetwork: false`, `setShouldConnect(true)` called while no token is held (after an offline launch, or signed out) connects when a refresh or a sign-in brings one, where the client stayed disconnected.
+- **Fixed:** In the JavaScript and Swift clients, another user who signs in while the previous user's connection is still open, or still being made, is connected as themselves. After the previous session was cleared (`setToken(null)` in JavaScript, `updateToken(nil)` in Swift, or a refresh answered 401), the connection stayed the previous user's.
 - **Fixed:** In the JavaScript and Swift clients, an offline grant enabled with `preserveOnSignOut: false` is removed by every `logout()`, and a renewal never stores a grant with less protection or for another user; in JavaScript, `logout({ revokeOffline: true })` removes the stored grant, where it left it on the device.
+- **Fixed:** `getOfflineGrantStatus()` in JavaScript and `offlineGrantStatus` in Swift report the signed-in user's stored grant, with its expiry and method, while online and after a reload, with no prompt. `isOfflineGrantAvailable()` gives the same answer as their `available`, and `initializeClient()` can wait up to a second for the grant to be read.
 - **Fixed:** `primitive sessions list` and the admin API's sessions list show when a session was last used (`lastActivity`), where it was always empty. A session that began before this release stays empty; the user's next sign-in starts one that shows it.
 - **Fixed:** A token refresh extends the user's session: `expiresAt` moves to the new access token's expiry and `active` stays `true` while the session is in use, where it read `false` an hour after sign-in. The app stats' `activeSessions` counts these sessions, and `GET /app/{appId}/api/session` answers them, where it answered 404. With several active sessions, that route answers the one the calling token was issued with, where it answered the earliest sign-in.
 
@@ -157,6 +163,7 @@ User-visible changes in each production release of the Primitive platform, newes
 - The JavaScript client's diagnostics for reads that scan without an index are off unless the client is created with `devMode`; a Vite development build no longer turns them on by itself.
 - **Deprecated:** The app API's operator routes have admin API copies under `apps/{appId}/`, which the CLI now calls: `GET` and `PUT settings`, listing, inviting and removing waitlist entries, the `db3-types` routes, `functions/{functionKey}/invoke-as-system` and `start-as-system`, `locks/force-release` and `analytics/slow-requests`; each app route still answers as before.
 - **Fixed:** A Vite build of an app that uses the JavaScript client no longer carries every `VITE_*` value of the build's environment in its JavaScript.
+- **Fixed:** The JavaScript client opens a new connection after `forceReconnect()` when the old one never reports that it closed, where it stayed offline.
 
 ### Resource metadata
 

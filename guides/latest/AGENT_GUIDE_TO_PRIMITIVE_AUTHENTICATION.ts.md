@@ -688,11 +688,12 @@ While a user is signed in and online, `enableOfflineAccess` stores an offline gr
 
 - **Enabling** needs a browser and a client that is not in `offline` mode; it throws otherwise. It emits `offlineAuth:enabled`.
 - **Unlocking** answers `false` when no usable grant is stored. On success it emits `offlineAuth:unlocked` and pins `networkMode` to `offline` until the network returns.
-- **Managing the grant:** `getOfflineGrantStatus()` answers `{ available, expiresAt, daysLeft, method }`, `renewOfflineGrantOnline()` replaces the grant while online, and `revokeOfflineGrant()` or `logout({ revokeOffline: true })` removes it.
+- **Status:** `getOfflineGrantStatus()` answers `{ available, expiresAt, daysLeft, method }` for the signed-in user's stored grant, online or offline, with no prompt. Read it after `initializeClient` resolves, or after `await client.waitForAuthReady()` following a later sign-in. `available` is `false` with no user, no grant or an expired one. When `available` is `true` with no `expiresAt` (a protected grant stored by an older client), renew the grant to get one.
+- **Managing the grant:** `renewOfflineGrantOnline()` replaces the grant while online, and `revokeOfflineGrant()` or `logout({ revokeOffline: true })` removes it.
 
 ### Protecting the grant
 
-`enableOfflineAccess({ allowPinFallback: true, pinProvider })` stores a grant that only the user's PIN unlocks; nothing in the grant is readable without it. The app shows its own PIN screen and answers the PIN from `pinProvider`: once when the grant is stored, before the request, and once per unlock. With no network, `unlockOffline(pinProvider)` then makes that user the client's, and `getOfflineGrantStatus().method` is `"pin"`.
+`enableOfflineAccess({ allowPinFallback: true, pinProvider })` stores a grant that only the user's PIN unlocks; without it, no name, email or token in the grant is readable. The app shows its own PIN screen and answers the PIN from `pinProvider`: once when the grant is stored, before the request, and once per unlock. With no network, `unlockOffline(pinProvider)` then makes that user the client's, and `getOfflineGrantStatus().method` is `"pin"`.
 
 ```typescript
   // Signed in and online: protect the grant with a PIN.
@@ -790,12 +791,14 @@ A launch that can't reach the server, or with `navigator.onLine` false, starts a
 ```typescript
 await client.logout({
   redirectTo: "/signed-out",
-  wipeLocal: true,         // delete all locally stored database copies + KV cache
+  wipeLocal: true,         // delete all locally stored database copies, their titles and permissions, and the KV cache
   revokeOffline: true,     // also delete the persisted offline grant
   clearOfflineIdentity: true, // default true — drop in-memory offline identity
   waitForDisconnect: true, // wait for WS close before resolving
 });
 ```
+
+With nobody signed in (a launch whose session was refused), `wipeLocal` deletes the data of the last user signed in on the device, local-only databases included.
 
 Logout fires `auth:logout` immediately and `auth:logout:complete` when finished.
 

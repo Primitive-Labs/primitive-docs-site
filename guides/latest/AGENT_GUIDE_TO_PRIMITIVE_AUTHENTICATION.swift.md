@@ -610,7 +610,8 @@ While a user is signed in and online, `enableOfflineAccess` stores an offline gr
 
 - **Enabling** throws `JsBaoError` `.invalidArgument` in `.offline` mode. `EnableOfflineAccessOptions(preferBiometric: true)` stores the grant behind Face ID / Touch ID, which `unlockOffline()` then asks for.
 - **Unlocking** behaves as described under [Offline Launch](#offline-launch).
-- **Managing the grant:** `client.auth.offlineGrantStatus` answers its availability, expiry and method, `renewOfflineGrant(options:)` replaces the grant while online, and `revokeOfflineGrant()` or `logout(options: LogoutOptions(revokeOffline: true))` removes it.
+- **Status:** `client.auth.offlineGrantStatus` answers `available`, `expiresAt`, `daysLeft` and `method` for the signed-in user's stored grant, online or offline, with no prompt. Read it after `await client.waitForStorageReady()`. `available` is `false` with no user, no grant, an expired one or another user's. `client.auth.hasOfflineGrantStored()` says only whether a grant is on the device, also after a sign-out.
+- **Managing the grant:** `renewOfflineGrant(options:)` replaces the grant while online, and `revokeOfflineGrant()` or `logout(options: LogoutOptions(revokeOffline: true))` removes it.
 
 ### Protecting the grant
 
@@ -686,7 +687,7 @@ A launch whose session refresh can't reach the server starts as the user who las
 ```
 
 - **Who is resumed:** only the last user signed in on the device. With `JsBaoClientOptions(autoUnlockOfflineOnInit:)` at its default `true`, the launch unlocks that user's own stored offline grant (`OfflineAuthUnlockedEvent`, `offlineIdentity?.method` `"signed"`; a biometric grant asks for Face ID / Touch ID). With no usable grant, or the option `false`, the user is resumed from the device's record (`method: "lastUser"`) when they were online within the past 7 days; otherwise the launch is signed out.
-- **Reconnect:** when the server is reachable, the client refreshes as the same user: `AuthSuccessEvent` and an `AuthStateEvent` with `offline` false fire, the socket connects, and no db3 is released, so writes made offline are sent.
+- **Reconnect:** when the server is reachable, the client refreshes as the same user: `AuthSuccessEvent` and an `AuthStateEvent` with `offline` false fire, the socket connects, and no db3 is released, so writes made offline are sent. With `JsBaoClientOptions(autoNetwork: false)`, call `setShouldConnect(true)` once at launch; the socket then connects when the session returns.
 - **Ending it:** only a refresh answered 401, or `logout()`. The 401 emits `AuthFailedEvent` and an unauthenticated `AuthStateEvent`. Afterwards no offline launch resumes that user or unlocks their grant by itself until they sign in again; an explicit `unlockOffline()` still works.
 - **`unlockOffline()`:** makes `isAuthenticated()` true and binds the user's storage and db3s before it returns. It pins `networkMode` to `.offline` until reachability returns, then puts back the mode it replaced, unless the app called `setNetworkMode` in between.
 

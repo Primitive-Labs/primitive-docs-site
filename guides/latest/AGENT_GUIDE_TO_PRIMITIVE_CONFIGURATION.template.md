@@ -3,6 +3,16 @@
 Manage service configuration in `primitive/<env>/` as TOML, then apply it with
 the CLI. Use the Admin Console for inspection and interactive testing.
 
+Every `primitive` command below is shorthand: inside a project that pins the CLI — a
+`package.json` dependency, run as `pnpm exec primitive …`, or a build-script wrapper like the
+Swift template's `scripts/codegen.sh --run-cli …` — run it through that wrapper, never a bare
+`primitive`, so your commands resolve the same CLI the project's own build does, rather than a
+third, unrelated copy. That is not always the project's pin: the Swift wrapper's resolution
+prefers an installed `primitive` over its pin, so on a machine that has one installed, run the
+version or range `.primitive-cli-version` names with
+`npx -y "primitive-admin@$(cat .primitive-cli-version)" <args…>`, from the app's root folder
+where that file is, or `PRIMITIVE_CLI` set to a matching install.
+
 ## The sync loop
 
 ```bash
@@ -458,9 +468,15 @@ failure aborts the push.
 Pushing a function or a `schemas/` file needs `primitive-admin` 1.3.0 or
 newer. The server refuses an older CLI's push with `CLI_VERSION_TOO_OLD`, or
 `COMPILED_PAYLOAD_REQUIRED` when it carries no compiled schemas; update the
-CLI with the package manager that installed it
-(`pnpm add -g primitive-admin@latest` or `npm install -g primitive-admin@latest`)
-and push again.
+CLI that actually runs the push. In a project with the `package.json`
+dependency, that is `pnpm add -D primitive-admin@latest`. Through the Swift
+template's script, it is the copy the script resolves: the one
+`PRIMITIVE_CLI` names, else the installed `primitive` (update it with the
+package manager that installed it), and the version in
+`.primitive-cli-version` only when there is neither. Outside a project, or
+for the global install itself, update it with the package manager that
+installed it (`pnpm add -g primitive-admin@latest` or
+`npm install -g primitive-admin@latest`). Then push again.
 
 Apply is incremental: missing secrets, app limits, or conflicts can fail after
 other changes succeed. There is no rollback. Resolve the reported problem and
@@ -556,9 +572,9 @@ from the current directory uses, the session's kind, scope and pins, and the
 user's app creation limit and app counts;
 outside a project the server is `PRIMITIVE_SERVER_URL` or the default and there
 is no app. Outside a project `apps list`, `apps delete`, the `usage` reads
-given an app id (`usage get <app-id>`, `--app`), `auth passkeys` and
-`auth sessions list|revoke` run against that server with its login; every other
-command needs a project. Every login, step-up and CI session is
+given an app id (`usage get <app-id>`, `--app`), `auth passkeys`,
+`auth sessions list|revoke` and `auth set-name` run against that server with its
+login; every other command needs a project. Every login, step-up and CI session is
 granted only when the user signs in on the login page and presses Approve there,
 after checking that the match code it shows matches the one in the terminal, so
 an agent cannot complete one alone; ask the user to approve it.
@@ -666,9 +682,9 @@ printed `--cursor` until there is none.
 When an admin's sign-in is reset, every session they hold is revoked; they run
 `primitive login` again and create new CI tokens.
 
-**Display name.** `PATCH /admin/api/me` with body `{ "name": "<name>" }`
-changes the caller's own console display name and answers as
-`GET /admin/api/me`. The name is trimmed, 1 to 200 characters; any other body
+**Display name.** `primitive auth set-name "<name>"`, or
+`PATCH /admin/api/me` with body `{ "name": "<name>" }`, changes the caller's
+own console display name; the route answers as `GET /admin/api/me`. The name is trimmed, 1 to 200 characters; any other body
 field (`email`, `role`, …) is refused 400 `INVALID_PROFILE` and nothing is
 written. It needs `write` and an unpinned login (`primitive login --app all`):
 a pinned token gets `APP_NOT_PINNED`, one without `write` gets
