@@ -770,7 +770,7 @@ While a user is signed in and online, `enableOfflineAccess` stores an offline gr
 - **Enabling** needs a browser and a client that is not in `offline` mode; it throws otherwise. It emits `offlineAuth:enabled`.
 - **Unlocking** answers `false` when no usable grant is stored. On success it emits `offlineAuth:unlocked` and pins `networkMode` to `offline` until the network returns.
 - **Status:** `getOfflineGrantStatus()` answers `{ available, expiresAt, daysLeft, method }` for the signed-in user's stored grant, online or offline, with no prompt. Read it after `initializeClient` resolves, or after `await client.waitForAuthReady()` following a later sign-in. `available` is `false` with no user, no grant or an expired one. When `available` is `true` with no `expiresAt` (a protected grant stored by an older client), renew the grant to get one.
-- **Managing the grant:** `renewOfflineGrantOnline()` replaces the grant while online, and `revokeOfflineGrant()` or `logout({ revokeOffline: true })` removes it.
+- **Managing the grant:** `renewOfflineGrantOnline()` replaces the grant while online, and `revokeOfflineGrant()` or `logout({ revokeOffline: true })` removes it. With nobody signed in, for example after the server refused the session, both remove the grant `hasOfflineGrantStored()` reports. `revokeOfflineGrant()` rejects with `STORAGE_UNAVAILABLE` when the device's storage doesn't confirm the removal or doesn't say whose grant it is: call it again. `logout` completes either way; `offlineAuth:revoked` fires only once the grant is gone. `revokeOfflineGrant({ wipeLocal: true })` also deletes everything the signed-in user stored on the device, or with nobody signed in the grant's user, local-only databases included.
 
 ### Protecting the grant
 
@@ -815,7 +815,7 @@ Add `preferBiometric: true` to protect the grant with a passkey on the device (`
 - **Enabling** throws `JsBaoError` `.invalidArgument` in `.offline` mode. `EnableOfflineAccessOptions(preferBiometric: true)` stores the grant behind Face ID / Touch ID, which `unlockOffline()` then asks for.
 - **Unlocking** behaves as described under [Offline Launch](#offline-launch).
 - **Status:** `client.auth.offlineGrantStatus` answers `available`, `expiresAt`, `daysLeft` and `method` for the signed-in user's stored grant, online or offline, with no prompt. Read it after `await client.waitForStorageReady()`. `available` is `false` with no user, no grant, an expired one or another user's. `client.auth.hasOfflineGrantStored()` says only whether a grant is on the device, also after a sign-out.
-- **Managing the grant:** `renewOfflineGrant(options:)` replaces the grant while online, and `revokeOfflineGrant()` or `logout(options: LogoutOptions(revokeOffline: true))` removes it.
+- **Managing the grant:** `renewOfflineGrant(options:)` replaces the grant while online, and `revokeOfflineGrant()` or `logout(options: LogoutOptions(revokeOffline: true))` removes it, also with nobody signed in. `RevokeOfflineGrantOptions(wipeLocal: true)` also deletes everything the signed-in user stored on the device, or with nobody signed in the grant's user, local-only databases included. It throws, removing nothing, when the device doesn't say whose grant it is: call it again, or without `wipeLocal` to remove only the grant.
 
 ### Protecting the grant
 
@@ -840,6 +840,7 @@ Add `preferBiometric: true` to store the grant behind Face ID / Touch ID, and ke
 | `expired` | The grant's expiry has passed | Ask the user to sign in online and enable offline access again |
 | `biometric_cancelled` | The user dismissed Face ID / Touch ID | Offer to try again, or to sign in online |
 | `interrupted` | A sign-out, a new token or a change of the stored grant came while the PIN or Face ID / Touch ID was asked | Call `unlockOffline(pinProvider:)` again if the user still wants to |
+| `user_mismatch` | A user is signed in with a token and the stored grant is another user's | Enable offline access for the signed-in user |
 | `pin_unverified` | A `pin` grant stored without PIN protection; it never unlocks | Ask the user to sign in online and enable offline access again |
 
 The PIN keeps the grant's email and name encrypted; it does not encrypt the user's local documents or databases. The client also keeps a last-user record in the app's storage, with the user ID and, when the token carries them, the email and name, unencrypted.
@@ -952,12 +953,17 @@ await client.logout({
 });
 ```
 
-With nobody signed in (a launch whose session was refused), `wipeLocal` deletes the data of the last user signed in on the device, local-only databases included.
+With nobody signed in (a launch whose session was refused), `wipeLocal` deletes the data of the last user signed in on the device, local-only databases included, and signs out tabs still signed in as that user.
 
 Logout fires `auth:logout` immediately and `auth:logout:complete` when finished.
+
+- **Other tabs:** the app's other open tabs signed in as the same user are signed out too, with the same events and the same `wipeLocal`. Handle `auth:logout` or `auth:state` in every tab; don't broadcast the sign-out yourself.
+- **No connection:** the sign-out holds across reloads until someone signs in, and the client ends the server session once it can reach the server.
+
+**Watch out when using `wipeLocal`:** it deletes edits not yet sent, including those made in another tab, and databases stored only on the device. To warn first, look for `pendingWrites > 0` or `localOnly` in `await client.db3.stored()`, which covers every tab's edits.
 {{/lang}}
 {{#lang swift}}
-`auth.logout(options:)` takes a `LogoutOptions` — `wipeLocal` (delete locally stored database copies + KV cache), `revokeOffline` (also revoke any stored offline grant), `clearOfflineIdentity` (defaults `true`), `waitForDisconnect` (await WebSocket teardown before returning; defaults `false`). Logout fires `auth:logout` immediately and `auth:logout:complete` when finished — the same event names as JS.
+`auth.logout(options:)` takes a `LogoutOptions` — `wipeLocal` (delete locally stored database copies + KV cache), `revokeOffline` (also revoke any stored offline grant), `clearOfflineIdentity` (defaults `true`), `waitForDisconnect` (await WebSocket teardown before returning; defaults `false`). With nobody signed in (a launch whose session was refused), `wipeLocal` deletes the data of the last user signed in on the device, local-only databases included. Logout fires `auth:logout` immediately and `auth:logout:complete` when finished — the same event names as JS.
 {{/lang}}
 
 ---
@@ -989,6 +995,27 @@ Web-template glue (Vue) gating `<router-view>` on the auth flag:
 
 Components inside the gate **don't** need to null-check `currentUser` or watch `isAuthenticated`. If auth is lost, they unmount.
 
+### Offline launch and sign-out (template)
+
+- **Offline launch is a setting.** With `offlineLaunch` in `src/config/offlineLaunch.ts` `false` (the default), an open app works offline and opening it needs the network. Set it to `true` and deploy a new build to let a signed-in member's app open offline too.
+- **Device check.** An offline launch shows `DeviceUnlock` instead of the routes while `userStore.deviceLocked` is true: the member unlocks with this device's passkey, or the connection returns. Only a member who signed in with a passkey kept on the device, or created one there, while the setting was on is asked.
+- **Sign-out removes the member's data.** `userStore.logout()` passes `wipeLocal` and `revokeOffline`. Ask first when unsent edits would be lost, as `SignOutConfirm.vue` does:
+
+```typescript
+const startedAs = await userStore.signedInMember();
+const unsent = await userStore.unsentEdits(); // null: could not be counted
+if (unsent === 0 || (await confirmSignOut(unsent))) {
+  await userStore.logout(undefined, { startedAs });
+}
+```
+
+**Watch out when changing the template's session handling:**
+
+- **Don't call `client.logout()` on `auth-failed`.** With `wipeLocal` it deletes edits the member has not sent. The store only clears its own state; the edits are sent at the member's next sign-in.
+- **The device check is a screen, not encryption.** It does not protect the data in the browser's storage.
+- **`currentUser` can be provisional offline.** With no stored profile, `properties` is `{}` until the server answers. Write an `authCheck` that denies by default.
+- **Reload an app that stays offline** after more than about four minutes without the server.
+
 ### Onboarding hand-off (template)
 
 Every sign-in method in the template funnels through a shared `/onboarding` route (`PrimitiveOnboarding`): `PrimitiveLogin` (OTP verify and passkey conditional UI) and `PrimitiveSignInCallback` (the emailed-link/OAuth callback page) push to it with `continueURL`, `isNewUser`, and `promptAddPasskey` as query params (state survives a refresh), and the route handles profile completion and the passkey prompt before navigating to the continue URL. `PrimitiveLogin` takes `onboardingRoute` or `onboardingUrl` to configure the target (omit both and sign-in navigates straight to the continue URL); `PrimitiveSignInCallback` always hands off to the route named `"onboarding"` — rename it in `src/router/routes.ts` if you rename the route. Customize the step (name/avatar required or optional, passkey prompt) in `PrimitiveOnboarding.vue` directly — it's template code, not a props contract.
@@ -1013,13 +1040,34 @@ The template ([primitive-swift-template](https://github.com/Primitive-Labs/primi
 
 ### Layout gate (recommended default)
 
-The template's `AuthGate(appState:appName:) { content }` is the layout gate; it walks initializing → restoring a session → login (`LoginView`) → connecting → connected and only renders `content` when connected, so views inside never null-check the user:
+The template's `AuthGate(appState:appName:) { content }` is the layout gate; it walks initializing → restoring a session → login (`LoginView`) → connecting → connected and renders `content` only for a signed-in user who has connected once, or who unlocked an offline launch (below), so views inside never null-check the user:
 
 ```swift
 AuthGate(appState: appState, appName: "MyApp") {
   RootView()  // user guaranteed non-nil inside here
 }
 ```
+
+### Offline launch and sign-out (template)
+
+- **Offline launch is a setting.** With `OfflineLaunch.isEnabled` in `App/OfflineLaunch.swift` `false` (the default), an open app works offline and opening it needs the network. Set it to `true` and ship a new build to let a signed-in member open the app offline too.
+- **Device unlock.** An offline launch shows `DeviceUnlockView` instead of `content` while `appState.launchPhase` is `.locked`: the member unlocks with Face ID, Touch ID or the device passcode, or the connection returns. Keep `NSFaceIDUsageDescription` in `Info-Partial.plist`; iOS stops an app that asks for Face ID without it.
+- **Reconnecting is the client's.** The setting also passes `autoNetwork: true` to the client, which refreshes the session, reconnects and sends queued edits when the network returns. Add no reconnect code.
+- **Sign-out removes the member's data.** Call `requestSignOut()` from a button: it signs out, or sets `signOutPrompt` when unsent edits would be lost. `ProfileView` shows the question:
+
+```swift
+Button("Sign Out", role: .destructive) { Task { await appState.requestSignOut() } }
+  .alert("Sign out?", isPresented: .constant(appState.signOutPrompt != nil), presenting: appState.signOutPrompt) { _ in
+    Button("Sign Out", role: .destructive) { appState.confirmSignOut() }
+    Button("Cancel", role: .cancel) { appState.cancelSignOut() }
+  } message: { Text($0.warning) }
+```
+
+**Watch out when changing the template's session handling:**
+
+- **Don't call `client.logout` on `AuthFailedEvent`.** With `wipeLocal` it deletes edits the member has not sent. `AuthModel` only clears its own state; the edits are sent at the member's next sign-in.
+- **The device unlock is a screen, not encryption.** It does not encrypt the data on the device, and a device with no passcode opens without a prompt.
+- **Quit and reopen an app that stays offline** after more than about four minutes without the server.
 
 ### Reactive observers (downstream state)
 

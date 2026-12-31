@@ -112,7 +112,7 @@ With no `input` list, push refuses the function unless its TOML declares a trigg
 | `FUNCTION_INPUT_KEY_UNDECLARED` | A listed key isn't an `inputSchema` property; names the key and the declared properties |
 | `FUNCTION_INPUT_SCHEMA_REQUIRED` | `input` lists a key, but `inputSchema` declares no object properties |
 
-Trigger and agent hook doors (`webhook`, `cron`, `db3`, `users-batch`, `context`, `history`) hand the handler the whole input whatever `input` lists.
+Trigger and agent hook doors (`webhook`, `cron`, `db3`, `users-batch`, `user`, `context`, `history`) hand the handler the whole input whatever `input` lists.
 
 **Big inputs:** the list names top-level keys, so fold a wide form into one nested object and list it once. Keep ids at the top level, where `authorize` checks them:
 
@@ -151,6 +151,7 @@ Declare `profile` as an object property of `inputSchema` with its own `propertie
 | `cron` | `null` | The whole input | The run settles `denied`; the fire still counts |
 | `db3` (a `[[function.triggers.db3]]` change) | `null` | The whole input | The run settles `denied` |
 | `users-batch` (a [users walk](AGENT_GUIDE_TO_PRIMITIVE_SERVER_FUNCTIONS.md#walking-every-user)'s batch) | `null` | The whole input | The run settles `denied`, which fails the whole walk at once with `USER_WALK_DENIED` |
+| `user` (a `[function.triggers.user]` event) | `null` | The whole input, `{}`; the event is on `auth.trigger` | The run settles `denied`, and the function isn't sent that event again |
 
 ### auth context (read-only)
 
@@ -186,7 +187,7 @@ No write, secret, integration, or start call reaches the platform from `auth` �
 
 A selector denies `INVALID` when it can't read an id or token off the input. The two database helpers, `requireToken` and `requireInvitation` answer every caller they don't admit `404 NOT_FOUND`. Helpers are ordinary `async (input, auth) => decision` functions — call one from inside a custom `authorize` and `await` its decision to compose checks.
 
-`allowCallers({ webhook?, cron?, manual?, db3?, functions?: string[], agents?: boolean | AuthorizeFn, users?: AuthorizeFn, usersBatch?: boolean | string[] })` admits by the caller's door: `users` decides `http` calls only; `agents: true` applies the `users` rule to the agent tool/context/history doors too, or pass a function to decide them separately; `webhook`/`cron`/`manual`/`db3` admit on `true`; `functions` lists the parent function keys admitted for a nested start; `usersBatch` admits a users walk's batch, every walk on `true` or only the walks started from the listed function keys. A door with no rule, including one added later, is denied:
+`allowCallers({ webhook?, cron?, manual?, db3?, functions?: string[], agents?: boolean | AuthorizeFn, users?: AuthorizeFn, usersBatch?: boolean | string[], userEvents?: boolean })` admits by the caller's door: `users` decides `http` calls only; `agents: true` applies the `users` rule to the agent tool/context/history doors too, or pass a function to decide them separately; `webhook`/`cron`/`manual`/`db3`/`userEvents` admit on `true` (`userEvents` is the `user` door); `functions` lists the parent function keys admitted for a nested start; `usersBatch` admits a users walk's batch, every walk on `true` or only the walks started from the listed function keys. A door with no rule, including one added later, is denied:
 
 ```ts
 import { allowCallers, defineFunction, requireMember } from "primitive-functions";
@@ -231,7 +232,7 @@ A member of the editors group's own call and a tool call driven by their turn bo
 | `"false"` | `allowCallers({})` |
 | `isMemberOf('<group id>')` | `requireMember(() => "<group id>")` |
 
-App roles are going away, so a rule that singled out a role ports to a group check: create a group for the purpose and keep its id where the function reads it; the table uses no role check.
+App users have no app roles, so a rule that singled out a role ports to a group check: create a group for the purpose and keep its id where the function reads it; the table uses no role check.
 
 - **`"true"` is not `allowAnyone()`.** `"true"` admitted signed-in callers; `allowAnyone()` makes no check, and a writing function using it needs `public = true`, which also admits signed-out callers. Port `"true"` to `requireSignedIn()`.
 - **No role gives an implicit pass.** An `access` rule let a role through whatever it said; `authorize` admits only who it names — app users are always `"member"`. Put whichever group should pass in the check with `requireMember()`. A cron or webhook function lists `manual: true` in `allowCallers` to stay startable by hand.

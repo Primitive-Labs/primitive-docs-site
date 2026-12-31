@@ -265,6 +265,12 @@ parent, stopping before the parent on the first child it can't delete. A
 plain login deletes the children; the parent needs an `admin` step-up unless
 it is `internal`.
 
+An agent's MCP `consentUrl` or view `scriptUrl` written as a path resolves on the child's
+preview origin, or on the `baseUrl` copied from the parent while it has none. The child's first
+push is checked against that copied address, so the parent needs a `baseUrl` its
+`allowedOrigins` lists; once `apps children add-preview-origin` registers an origin the agent
+uses it, with no second push.
+
 See the deploying guide's [Preview a branch against a child app](AGENT_GUIDE_TO_PRIMITIVE_DEPLOYING.md#preview-a-branch-against-a-child-app)
 for previewing a child's front end.
 
@@ -290,6 +296,8 @@ Each environment gets its own config directory, `primitive/prod-test/` and `prim
 | `user-properties.toml` | |
 
 Server functions, database types, prompts, shared schemas, integrations, blob bucket definitions and user property declarations are the behavior you're testing, so the test app needs exactly what production has. The per-app files are what tells the two apps apart: each has its own secrets, its own config vars (a test app's `vars.toml` can point at a sandboxed external API where production's points at the real one), its own email template overrides, and its own trusted origins and redirect URIs — a test app's web build runs on a different origin than production's, so pushing production's `allowedOrigins` or `emailRedirectUris` to the test app (or the reverse) trusts the wrong host.
+
+A shared prompt that points at your web app, such as an agent's MCP `consentUrl`, names a path (`"/connect-assistant"`). Each app puts its own `[app].baseUrl` in front, so set `baseUrl` in both `app.toml` files; see the agents guide's [Marking a tool for MCP](AGENT_GUIDE_TO_PRIMITIVE_AGENTS.md#marking-a-tool-for-mcp).
 
 **The loop.** Edit and push against `prod-test` — or, for one branch, a [child](#child-apps) of it — and test there. Once the change is good, copy the shared directories and `user-properties.toml` into `primitive/prod/`, leaving that tree's `app.toml`, `vars.toml`, `email-templates/` and secrets untouched:
 
@@ -431,7 +439,11 @@ clears it.
 `[app].iconUrl` (an absolute `https:` URL, at most 2,048 characters, no
 username or password) and `[app].brandColor` (`#` and six hex digits, stored
 lowercase) brand the app: `GET settings/sign-in` and `getAuthConfig()` return
-them, and the invitation preview returns the icon as `appIconUrl`. A bad value is refused (`INVALID_ICON_URL`,
+them, and the invitation preview returns the icon as `appIconUrl`. The web
+template's `AppIcon` (login page and sidebar), the console and the CLI login's
+approval page draw the icon, else the first letter of the app's name on the
+color; for a fixed picture in the web template, replace `<AppIcon>` with an
+`<img>`. A bad value is refused (`INVALID_ICON_URL`,
 `INVALID_BRAND_COLOR`); pulled only when set; a file without the line clears it.
 
 `[app].allowFieldRemoval = true` lets `config push --allow-field-removal`
@@ -573,7 +585,7 @@ user's app creation limit and app counts;
 outside a project the server is `PRIMITIVE_SERVER_URL` or the default and there
 is no app. Outside a project `apps list`, `apps delete`, the `usage` reads
 given an app id (`usage get <app-id>`, `--app`), `auth passkeys`,
-`auth sessions list|revoke` and `auth set-name` run against that server with its
+`auth sessions list|revoke`, `auth set-name` and `auth set-email` run against that server with its
 login; every other command needs a project. Every login, step-up and CI session is
 granted only when the user signs in on the login page and presses Approve there,
 after checking that the match code it shows matches the one in the terminal, so
@@ -631,9 +643,9 @@ it was made from is revoked or expires.
 (`console.primitiveapi.com`) gets a session scoped the same way: `read`,
 `write` and `data:read` by default, pinned to no app — it reaches every app
 they're an admin of. `admin` comes only from a step-up, pinned to the app
-they're working in — confirming an action that needs it sends the browser
-back to the sign-in page and returns to the same screen, with nothing
-written first — and it lasts 15 minutes, the same as a CLI step-up.
+they're working in — an action that needs it asks in a prompt on the
+page, opens the check in a new window and is carried out once it succeeds,
+with nothing written first — and it lasts 15 minutes, the same as a CLI step-up.
 
 **A narrower token** for a script or an agent, at most 1 hour:
 
@@ -689,6 +701,14 @@ field (`email`, `role`, …) is refused 400 `INVALID_PROFILE` and nothing is
 written. It needs `write` and an unpinned login (`primitive login --app all`):
 a pinned token gets `APP_NOT_PINNED`, one without `write` gets
 `INSUFFICIENT_SCOPE`.
+
+**Email address.** `primitive auth set-email` (beta) changes the caller's own
+address. A person has to finish it in the browser: they sign in again, type the
+new address and enter the code sent there, while the command waits: 10 minutes
+for the sign-in, and 10 more from then to change the address. Sessions, CLI
+logins and CI tokens keep working. It needs an unpinned login. An agent cannot
+complete it alone: ask the user to run it. No route sets an address directly; `PUT /admin/api/profile` with a different `email` is
+refused 400 `ADMIN_EMAIL_CHANGE_REFUSED`.
 
 **Refusals.** A refused command answers 403 with a `code` and, for a missing
 scope or pin, prints the `primitive login …` command that grants it. A login

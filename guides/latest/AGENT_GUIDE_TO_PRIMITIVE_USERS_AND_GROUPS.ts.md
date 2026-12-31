@@ -55,6 +55,8 @@ Per-user lookups use `client.users.getBasic(id)`, `client.users.getProfiles([ids
   await permissions.revokeGroup("engineering-team");
 ```
 
+A member can grant only a group they belong to (403 `GROUP_MEMBERSHIP_REQUIRED`); a console admin or a server function can grant any group.
+
 Group grants per database and memberships per person are limited; past a limit the call is refused 409 `SHARE_LIMIT` ([Sharing limits](AGENT_GUIDE_TO_PRIMITIVE_DATABASES.md#sharing-limits)).
 
 ## Core Concept: Built-in User Model
@@ -71,7 +73,7 @@ Use the platform user as the source of truth for identity. Store app-specific fi
 | `email` | string | Unique email address |
 | `name` | string | Display name |
 | `avatarUrl` | string \| undefined | Profile picture URL |
-| `appRole` | string | Always `"member"` — app users have no app roles |
+| `appRole` | string | Deprecated: always `"member"`. Do not read it |
 | `appId` | string | The app the user belongs to |
 | `addedAt` | string \| undefined | When the user joined the app |
 
@@ -218,7 +220,7 @@ It returns `{ items, nextCursor }`, where each row is `{ userId, email, name, av
 
 ### App roles are removed
 
-App users have no app roles: every app user is a member, and `appRole` always reads `"member"`, whatever is stored. Access comes from direct permissions and group memberships, never from a role.
+App users have no app roles: every app user is a member. `appRole`, and the `role` of a user row in a server function (`ctx.users.get`, `getBy`, `list` and `query`, and the `ctx.api.users` calls), are deprecated: they always read `"member"`, and will be removed together with the other deprecated API. Do not read them. Access comes from direct permissions and group memberships.
 
 Model any access an app user needs beyond an ordinary member's with a group of its own (above): gate functions with `requireMember(() => <group id>)`, and check `isMemberOf()`/`hasGroupRole()` in a CEL rule or `authorize`. Nobody can promote or demote an app user — `PUT apps/:appId/users/:userId/role` refuses every caller and writes nothing. Operator work on app users — listing, disabling and removing them — belongs to a console admin (a console credential). Console admins themselves are managed with `users admins` on the CLI, not with an app user's role. `ctx.api.users.setRole` and a route that sets a role answer `400 APP_ROLES_REMOVED`; a route that takes a role refuses `"admin"`/`"owner"` while still accepting `"member"` or none.
 

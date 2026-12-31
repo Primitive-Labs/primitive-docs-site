@@ -1139,7 +1139,7 @@ operator — see the [Databases guide](AGENT_GUIDE_TO_PRIMITIVE_DATABASES.md#lim
 |---|---|---|
 | Integration | `integration:<key>` | `ctx.integrations.call(key, …)` — checked at push against an active integration |
 | Secret | `secret:<NAME>` | `ctx.secret(NAME)` — grammar-checked at push; the value is provisioned per environment |
-| High-blast | `users:setRole`, `blobBuckets:createBucket`, `blobBuckets:deleteBucket`, `db3:setSync`, `db3:transfer`, `db3:setOwnerRow`, `db3:setAppAccess`, `db3:setPublicAccess` | The operation of the same name on `ctx.api`, which is otherwise refused `FUNCTION_HIGH_BLAST_GRANT_MISSING` |
+| High-blast | `users:setRole`, `users:requestDeletion`, `blobBuckets:createBucket`, `blobBuckets:deleteBucket`, `db3:setSync`, `db3:transfer`, `db3:setOwnerRow`, `db3:setAppAccess`, `db3:setPublicAccess` | The operation of the same name on `ctx.api`, which is otherwise refused `FUNCTION_HIGH_BLAST_GRANT_MISSING` |
 | Naming other members | `users:readAny`, `users:actAsAny` | In a run a plain member invoked, naming another member: `users:readAny` on the user-subject reads (memberships, a member's collections, their db3s (owned and shared), agent sessions, user aliases, holdings, usage); `users:actAsAny` on calls that act as them (`ctx.agents` session calls other than `listSessions`, `ctx.db3` `asUser`, setting or deleting their aliases). Never in an agent-driven run, never for `custodian: "app"`; a nested start uses its own version's grants |
 | Action links | `tokens:sign` | `ctx.actionTokens.sign`, which is otherwise refused `FUNCTION_TOKENS_GRANT_MISSING` |
 
@@ -1856,6 +1856,10 @@ again, `reauthorize` (`reauthorize: async () => ({ userId: "u1" })`; a deny fake
 rejects). Either one types the result as the handler's
 `FunctionContext & FunctionAuthorizedContext`. With `auth` given, the
 `reauthorize` fake must resolve the type of `auth`.
+
+For a tool called over MCP, pass `tool: { source: "mcp", callId, toolName, variables, scopes,
+attachArtifact }`, with no session field: `ctx.tool` is that object, and `scopes` is what the
+handler reads as the connection's scopes in force.
 
 Gotchas:
 

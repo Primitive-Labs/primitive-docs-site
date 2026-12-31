@@ -4,7 +4,7 @@ Guidelines for AI agents implementing bucket storage in Primitive apps. **Blob b
 
 ## Bucket operations
 
-Blob calls go through the bucket object, `client.blobBuckets.blobs(bucketIdOrKey)`, a `BucketBlobs` with the calls of a database's `client.db3.blobs(db3Id)`: `upload` (queued while offline), `list`, `get`, `read`, `readText` and `readJson` (local copy first), `prefetch`, `evict`, `delete`, `deleteBatch`, `getMetadataBatch`, `getSignedUrls`, `downloadUrl`, `downloadRequest`, `uploads()` and the pause/resume controls. The bucket reads `listBuckets` and `getBucket` stay on `client.blobBuckets`. An upload takes `BucketBlobUploadOptions` (`filename`, `contentType`, `tags`, `blobId`, `retainLocal`) — there is no arbitrary `metadata` field.
+Blob calls go through the bucket object, `client.blobBuckets.blobs(bucketIdOrKey)`, a `BucketBlobs` with the calls of a database's `client.db3.blobs(db3Id)`: `upload` (queued while offline), `list`, `get`, `read`, `readText` and `readJson` (local copy first), `prefetch`, `evict`, `delete`, `deleteBatch`, `getMetadataBatch`, `getSignedUrls`, `downloadUrl`, `downloadRequest`, `uploads()` and the pause/resume controls. An upload takes `BucketBlobUploadOptions` (`filename`, `contentType`, `tags`, `blobId`, `retainLocal`) — there is no arbitrary `metadata` field.
 
 ### Upload
 
@@ -99,16 +99,6 @@ From the CLI, `primitive blob-buckets head <bucket-id-or-key> <blob-id>` prints 
 
 Both calls are one request each, are never answered from the device or queued offline, and keep nothing on the device.
 
-### List and get buckets
-
-`listBuckets` and `getBucket` read a bucket's settings. Buckets are created and changed from config (`primitive config push`, see **Bucket configuration**); to delete one, remove its TOML and run `primitive config push --prune`. A server function can also call `ctx.api.blobBuckets.createBucket`, `updateBucket` and `deleteBucket`. Deleting a bucket cascades to every blob inside it.
-
-```kotlin
-    val buckets = client.blobBuckets.listBuckets()
-    val bucket = client.blobBuckets.getBucket("uploads")
-    println("${bucket.preset} ${bucket.ttlTier}")
-```
-
 ## Overview
 
 Buckets hold files independently of databases. Configure an access preset and a retention tier, then upload and read blobs. A blob can hold up to 100 MB.
@@ -134,7 +124,10 @@ Scaffold and apply it:
 ```bash
 primitive config create blob-bucket avatars       # writes the file from the type's defaults
 primitive config push --only blob-bucket/avatars  # applies just this bucket
+primitive blob-buckets get avatars                # shows its settings; `list` shows every bucket
 ```
+
+To delete a bucket, remove its TOML and run `primitive config push --prune`; every blob inside it is deleted too. A server function manages buckets and reads their settings with `ctx.api.blobBuckets` (see [From a server function](#from-a-server-function)).
 
 ### Access presets
 
@@ -220,7 +213,7 @@ Don't reach for `permanent` for short-lived content — pay only for what you ne
 
 ## Client API
 
-Bucket administration lives at `client.blobBuckets`; a bucket's blobs, signed URLs included, at `client.blobBuckets.blobs(bucketIdOrKey)`, a `BucketBlobs` whose network calls are `suspend` functions. Two `BucketBlobs` of one client for the same bucket string are equal, so building one again on each recomposition is the same object. The core operations (upload, signed URL, read, list, metadata, delete) are shown in **Bucket operations** above; bucket admin in **Bucket admin**.
+A bucket's blobs, signed URLs included, live at `client.blobBuckets.blobs(bucketIdOrKey)`, a `BucketBlobs` whose network calls are `suspend` functions. Two `BucketBlobs` of one client for the same bucket string are equal, so building one again on each recomposition is the same object. The core operations (upload, signed URL, read, list, metadata, delete) are shown in **Bucket operations** above.
 
 Notes on the surface:
 

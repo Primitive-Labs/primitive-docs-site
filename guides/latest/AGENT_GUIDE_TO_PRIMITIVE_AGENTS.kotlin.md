@@ -284,7 +284,8 @@ for a call an outside assistant made over an MCP connection ("Marking a tool for
 validated turn context — the prompt's `turn.*`; `null` when the turn carried none), and
 `timezone`/`locale` (what the turn's send carried — the prompt's `turn.timezone`/
 `turn.locale`; `null` when absent). Check `source` before reading `session` — the push
-typecheck refuses `ctx.tool.session.*` without it.
+typecheck refuses `ctx.tool.session.*` without it. When `source` is `"mcp"`, `scopes` holds the
+names of the scopes in force for the connection: granted to it, and still declared by the agent.
 
 A `task` tool is the same function, started durably instead of synchronously — same
 `ctx.tool`, same first-line check:
@@ -342,7 +343,7 @@ marked tool names one, and an agent that declares no scopes exposes no tool:
 # primitive/dev/prompts/advisor.toml — add this block
 [prompt.agent.mcp]
 instructions = "Read this household's cashflow."
-consentUrl = "https://app.example.com/connect-assistant"
+consentUrl = "/connect-assistant"
 
 [[prompt.agent.mcp.scopes]]
 name = "cashflow:read"
@@ -365,14 +366,38 @@ unique) and a required `description`, the sentence a member reads granting it. A
 tool's `scope` is required and names one declared scope; a connection lists and calls the tool
 only when it was granted that scope. `scope` is refused on an unmarked tool. `instructions`
 and `consentUrl` are optional: `instructions` (at most 4,000 characters) is read by the
-outside assistant; `consentUrl` is an absolute `https` URL (`http` accepted only on
-`localhost`/`127.0.0.1`, for local dev), no fragment, user name or password, on an origin the
-app's `allowedOrigins` setting lists.
+outside assistant; `consentUrl` is the web app's consent page, written as a path.
+
+**Paths on the web app.** Write `consentUrl` and a view's `scriptUrl` as a path starting with a
+single `/`, with no fragment. Each app puts its own web address in front, so one prompt file
+works in every environment:
+
+| App | Web address |
+| --- | --- |
+| Child app with a preview origin | Its preview origin; with several, the one added last |
+| Any other app | `[app].baseUrl` in its `app.toml` |
+| Child app with no preview origin | The `baseUrl` copied from its parent: the parent's site |
+
+`baseUrl` must be `https` (`http` only on `localhost`/`127.0.0.1`) with no query, fragment, user
+name, password or wildcard host. The consent page's origin must be in the app's `allowedOrigins`
+setting or be one of the child app's own preview origins. A changed address is in use within
+about a minute, with no push of the agent. Write an absolute `https` URL only when the web app
+is not served from `baseUrl` or the script is hosted elsewhere; it is then the same in every
+environment.
+
+**Gotchas**
+
+- Set `[app].baseUrl` to the deployed web app before members connect: `primitive init` with a
+  non-default dev port sets it to `http://localhost:<port>`.
+- To make an earlier preview origin the one in use, remove it and add it again; adding one that
+  is already registered changes nothing.
 
 Push refuses: the mark with no `[prompt.agent.mcp]` block; the mark on a client tool, a
 presentation, a task tool or an `approval = true` tool; the mark on a function with no
-`authorize`; a marked tool with no `scope`; a `scope` the agent does not declare; and a
-`consentUrl` whose origin `allowedOrigins` does not list.
+`authorize`; a marked tool with no `scope`; a `scope` the agent does not declare; a path on an
+app with no usable web address (`AGENT_MCP_BASE_URL_REQUIRED`: set `[app].baseUrl`, push it, then
+push the agent); and a `consentUrl` on an origin the app does not allow
+(`AGENT_MCP_CONSENT_URL_ORIGIN_NOT_ALLOWED`).
 
 A marked tool's function is the same function, run the same way — `assertTrigger(ctx, "tool")`
 first, then the rights check — except that, called by an outside assistant: `ctx.tool.source`
@@ -384,6 +409,12 @@ its value in the call's result instead of onto a session's artifact.
 `authorize` never sees `ctx.tool.variables`. A scope only narrows which marked tools a
 connection may call — confining what data a call returns is still the handler's own rights
 check, right after `assertTrigger`, exactly as for a session call.
+
+Read `ctx.tool.scopes` (once `source` is `"mcp"`) to decide what the answer offers next, such as
+`ctx.tool.scopes.includes("cashflow:write")`. It always includes the called tool's own scope and
+grants nothing. It describes this call only and does not promise that a later call succeeds: each
+call is checked again. `scopes` on a connection the member lists is different: everything
+granted, including scopes the agent no longer declares.
 
 ### Showing a view in the assistant (beta)
 
@@ -415,7 +446,7 @@ description = "Propose a change to the household's plan"
 function = "planner-propose"
 mcp = true
 scope = "propose"
-view = { scriptUrl = "https://app.example.com/mcp-views/proposal.js" }
+view = { scriptUrl = "/mcp-views/proposal.js" }
 
 [[prompt.agent.tools]]
 name = "apply"
@@ -435,8 +466,9 @@ model = "anthropic/claude-sonnet-4.5"
 systemPrompt = "You help a household plan its budget."
 ```
 
-- `view`: a table with one key, `scriptUrl` — absolute `https` (`http` only on
-  `localhost`/`127.0.0.1`), at most 2,048 characters, no fragment, user name or password.
+- `view`: a table with one key, `scriptUrl` — a path on the web app (above) or an absolute
+  `https` URL (`http` only on `localhost`/`127.0.0.1`), at most 2,048 characters, no fragment,
+  user name or password.
 - `viewOnly`: `true` or `false` (default).
 - Push refuses either on a tool without `mcp = true`. Neither requires the other.
 
@@ -479,11 +511,14 @@ from `ui/notifications/tool-result`; send `tools/call` for a button:
     const root = document.getElementById("root");
     if (result.isError) return void (root.textContent = "The proposal could not be made.");
     const text = document.createElement("p");
-    text.textContent = result.structuredContent.summary; // what the function returned
+    const { summary, canApply } = result.structuredContent; // what the function returned
+    text.textContent = summary;
     const { code } = result._meta["app.primitive/artifact"]; // what it attached
     const button = document.createElement("button");
-    button.textContent = canCall ? "Apply" : "This assistant cannot apply it from the card";
-    button.disabled = !canCall;
+    button.textContent = !canApply
+      ? "This connection may not apply changes"
+      : canCall ? "Apply" : "This assistant cannot apply it from the card";
+    button.disabled = !canApply || !canCall;
     button.onclick = async () => {
       button.disabled = true;
       try {
@@ -491,7 +526,7 @@ from `ui/notifications/tool-result`; send `tools/call` for a button:
         const applied = !answer.isError && answer.structuredContent.applied;
         text.textContent = applied ? "Applied." : "This proposal can no longer be applied.";
       } catch (error) {
-        text.textContent = `Not applied: ${error.message}`; // for example, the scope was not granted
+        text.textContent = `Not applied: ${error.message}`; // for example, a call limit was reached
       }
     };
     root.replaceChildren(text, button);
@@ -517,6 +552,24 @@ from `ui/notifications/tool-result`; send `tools/call` for a button:
 })();
 ```
 
+The `propose` function returns `canApply` for the card's button and says the same to the model:
+
+```ts
+// functions/planner-propose/result.ts — what the propose handler returns
+import type { FunctionToolCallContext } from "primitive-functions";
+
+export function proposalResult(summary: string, tool: FunctionToolCallContext) {
+  const canApply = tool.source !== "mcp" || tool.scopes.includes("apply");
+  return {
+    summary,
+    canApply, // the card's button
+    next: canApply // the model's answer
+      ? "The member can apply this from the card, if this assistant shows one."
+      : "The apply tool is not available on this connection, so the change cannot be applied from here.",
+  };
+}
+```
+
 The `App` class of the `@modelcontextprotocol/ext-apps` package does the same, bundled into the
 script. In the result a card reads, `structuredContent` is the function's output (when it is an
 object), `content[0].text` its JSON, and `_meta["app.primitive/artifact"]` the value passed to
@@ -524,7 +577,9 @@ object), `content[0].text` its JSON, and `_meta["app.primitive/artifact"]` the v
 
 A card's `tools/call` is an ordinary call on the connection: same member in `ctx.user`, same
 `authorize`, same limits, and the called tool's scope must be granted. Without it the endpoint
-answers 403 `MCP_INSUFFICIENT_SCOPE` before app code runs and the card's request fails: show that.
+answers 403 `MCP_INSUFFICIENT_SCOPE` before app code runs and the card's request fails. Disable
+the action when `ctx.tool.scopes` lacks the scope, and still show a failed request: scopes can
+change after the card is drawn.
 An assistant passes on a card's calls only when its `ui/initialize` answer has
 `hostCapabilities.serverTools`: without it, still show the result and disable the action.
 
@@ -533,8 +588,9 @@ An assistant passes on a card's calls only when its `ui/initialize` answer has
 - Ship one classic script with its imports bundled; it is not loaded as an ES module. It may load
   scripts, styles, images and fonts from its own origin only and make no network request: put
   what the card needs in the tool's output or artifact.
-- The script's origin needs no `allowedOrigins` entry, while `consentUrl`'s does: only the consent
-  page calls the Primitive API from the browser.
+- The script's origin needs no `allowedOrigins` entry, while `consentUrl`'s does unless it is one
+  of a child app's own preview origins: only the consent page calls the Primitive API from the
+  browser.
 - `viewOnly` is honored by the assistant, not enforced by the endpoint, and an assistant without
   MCP Apps may still offer the tool to its model. It does not by itself prove that the member
   approved the call; when the call must come from the card, require a one-time code.
@@ -551,7 +607,7 @@ handler: async ({ change }, ctx) => {
   const code = crypto.randomUUID();
   const proposal = await saveProposal(ctx.user.userId, change, code); // the code is kept with the proposal
   await ctx.tool.attachArtifact({ code }); // the card reads it
-  return { summary: proposal.summary };    // the model reads this: never the code
+  return proposalResult(proposal.summary, ctx.tool); // the model reads this: never the code
 },
 
 // functions/planner-apply/index.ts — the handler
@@ -632,6 +688,8 @@ variables no longer validating against the agent's current input schema (`403`
 `MCP_CONNECTION_VARIABLES_INVALID`, reconnect — a new connection validates its variables again);
 unused 90 days (no longer live). A marked tool whose function loses `authorize` is hidden from
 `tools/list` and refused in `tools/call`; function push itself gains no refusal for it.
+
+
 
 
 ## Turn context and events
@@ -1021,7 +1079,7 @@ still answers.
     val recorded = view.recordEvent(
         AgentSessionEvent(
             kind = "applied",
-            data = buildJsonObject { put("appliedAt", Instant.now().toString()) },
+            data = buildJsonObject { put("callId", callId) },
             refersTo = callId,
             startTurn = true,
         ),

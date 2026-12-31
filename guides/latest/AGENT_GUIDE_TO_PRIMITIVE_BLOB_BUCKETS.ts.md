@@ -4,7 +4,7 @@ Guidelines for AI agents implementing bucket storage in Primitive apps. **Blob b
 
 ## Bucket operations
 
-A bucket's blobs are `client.blobBuckets.blobs(bucketIdOrKey)`: one object with `upload`, `read`, `prefetch`, `list`, `get`, `delete`, `deleteBatch`, `getSignedUrls`, `downloadUrl`, `uploads` and the pause/resume controls, the set a database's `client.db3.blobs(db3Id)` has. Uploads queue on the device and survive a restart, and reads are served from the device's copy first (see **Offline queue and device copies**). The bucket reads `listBuckets` and `getBucket` stay on `client.blobBuckets`. Upload accepts `tags: string[]` — there is no arbitrary `metadata` field.
+A bucket's blobs are `client.blobBuckets.blobs(bucketIdOrKey)`: one object with `upload`, `read`, `prefetch`, `list`, `get`, `delete`, `deleteBatch`, `getSignedUrls`, `downloadUrl`, `uploads` and the pause/resume controls, the set a database's `client.db3.blobs(db3Id)` has. Uploads queue on the device and survive a restart, and reads are served from the device's copy first (see **Offline queue and device copies**). Upload accepts `tags: string[]` — there is no arbitrary `metadata` field.
 
 ### Upload
 
@@ -127,16 +127,6 @@ Both calls are one request each, are never answered from the device or queued of
 - `blobs(bucketKey)` and `blobs(bucketId)` keep separate copies and queues on the device. Pick one identifier per bucket and use it everywhere.
 - A chosen `blobId` that is not a ULID rejects on the device with `code: "BLOB_ID_NOT_ULID"`; one already queued here for another target or with other bytes rejects with `code: "BLOB_ID_ALREADY_QUEUED"`. Nothing is stored or sent for either.
 
-### List and get buckets
-
-`listBuckets` and `getBucket` read a bucket's settings. Buckets are created and changed from config (`primitive config push`, see **Bucket configuration**); to delete one, remove its TOML and run `primitive config push --prune`. A server function can also call `ctx.api.blobBuckets.createBucket`, `updateBucket` and `deleteBucket`. Deleting a bucket cascades to every blob inside it.
-
-```typescript
-  const buckets = await client.blobBuckets.listBuckets();
-  const bucket = await client.blobBuckets.getBucket("uploads");
-  console.log(bucket.preset, bucket.ttlTier);
-```
-
 ## Overview
 
 Buckets hold files independently of databases. Configure an access preset and a retention tier, then upload and read blobs. A blob can hold up to 100 MB.
@@ -162,7 +152,10 @@ Scaffold and apply it:
 ```bash
 primitive config create blob-bucket avatars       # writes the file from the type's defaults
 primitive config push --only blob-bucket/avatars  # applies just this bucket
+primitive blob-buckets get avatars                # shows its settings; `list` shows every bucket
 ```
+
+To delete a bucket, remove its TOML and run `primitive config push --prune`; every blob inside it is deleted too. A server function manages buckets and reads their settings with `ctx.api.blobBuckets` (see [From a server function](#from-a-server-function)).
 
 ### Access presets
 
@@ -239,7 +232,7 @@ Don't reach for `permanent` for short-lived content — pay only for what you ne
 
 ## Client API
 
-Bucket administration lives at `client.blobBuckets`, taking `bucketIdOrKey` as its first argument; a bucket's blobs, signed URLs included, live at `client.blobBuckets.blobs(bucketIdOrKey)`. The core operations (upload, signed URL, read, list, metadata, delete) are shown in **Bucket operations** above; bucket admin in **Bucket admin**.
+A bucket's blobs, signed URLs included, live at `client.blobBuckets.blobs(bucketIdOrKey)`. The core operations (upload, signed URL, read, list, metadata, delete) are shown in **Bucket operations** above.
 
 Notes on the surface:
 

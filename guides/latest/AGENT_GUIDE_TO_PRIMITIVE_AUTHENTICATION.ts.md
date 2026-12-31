@@ -689,7 +689,7 @@ While a user is signed in and online, `enableOfflineAccess` stores an offline gr
 - **Enabling** needs a browser and a client that is not in `offline` mode; it throws otherwise. It emits `offlineAuth:enabled`.
 - **Unlocking** answers `false` when no usable grant is stored. On success it emits `offlineAuth:unlocked` and pins `networkMode` to `offline` until the network returns.
 - **Status:** `getOfflineGrantStatus()` answers `{ available, expiresAt, daysLeft, method }` for the signed-in user's stored grant, online or offline, with no prompt. Read it after `initializeClient` resolves, or after `await client.waitForAuthReady()` following a later sign-in. `available` is `false` with no user, no grant or an expired one. When `available` is `true` with no `expiresAt` (a protected grant stored by an older client), renew the grant to get one.
-- **Managing the grant:** `renewOfflineGrantOnline()` replaces the grant while online, and `revokeOfflineGrant()` or `logout({ revokeOffline: true })` removes it.
+- **Managing the grant:** `renewOfflineGrantOnline()` replaces the grant while online, and `revokeOfflineGrant()` or `logout({ revokeOffline: true })` removes it. With nobody signed in, for example after the server refused the session, both remove the grant `hasOfflineGrantStored()` reports. `revokeOfflineGrant()` rejects with `STORAGE_UNAVAILABLE` when the device's storage doesn't confirm the removal or doesn't say whose grant it is: call it again. `logout` completes either way; `offlineAuth:revoked` fires only once the grant is gone. `revokeOfflineGrant({ wipeLocal: true })` also deletes everything the signed-in user stored on the device, or with nobody signed in the grant's user, local-only databases included.
 
 ### Protecting the grant
 
@@ -798,9 +798,14 @@ await client.logout({
 });
 ```
 
-With nobody signed in (a launch whose session was refused), `wipeLocal` deletes the data of the last user signed in on the device, local-only databases included.
+With nobody signed in (a launch whose session was refused), `wipeLocal` deletes the data of the last user signed in on the device, local-only databases included, and signs out tabs still signed in as that user.
 
 Logout fires `auth:logout` immediately and `auth:logout:complete` when finished.
+
+- **Other tabs:** the app's other open tabs signed in as the same user are signed out too, with the same events and the same `wipeLocal`. Handle `auth:logout` or `auth:state` in every tab; don't broadcast the sign-out yourself.
+- **No connection:** the sign-out holds across reloads until someone signs in, and the client ends the server session once it can reach the server.
+
+**Watch out when using `wipeLocal`:** it deletes edits not yet sent, including those made in another tab, and databases stored only on the device. To warn first, look for `pendingWrites > 0` or `localOnly` in `await client.db3.stored()`, which covers every tab's edits.
 
 ---
 
@@ -829,6 +834,27 @@ Web-template glue (Vue) gating `<router-view>` on the auth flag:
 ```
 
 Components inside the gate **don't** need to null-check `currentUser` or watch `isAuthenticated`. If auth is lost, they unmount.
+
+### Offline launch and sign-out (template)
+
+- **Offline launch is a setting.** With `offlineLaunch` in `src/config/offlineLaunch.ts` `false` (the default), an open app works offline and opening it needs the network. Set it to `true` and deploy a new build to let a signed-in member's app open offline too.
+- **Device check.** An offline launch shows `DeviceUnlock` instead of the routes while `userStore.deviceLocked` is true: the member unlocks with this device's passkey, or the connection returns. Only a member who signed in with a passkey kept on the device, or created one there, while the setting was on is asked.
+- **Sign-out removes the member's data.** `userStore.logout()` passes `wipeLocal` and `revokeOffline`. Ask first when unsent edits would be lost, as `SignOutConfirm.vue` does:
+
+```typescript
+const startedAs = await userStore.signedInMember();
+const unsent = await userStore.unsentEdits(); // null: could not be counted
+if (unsent === 0 || (await confirmSignOut(unsent))) {
+  await userStore.logout(undefined, { startedAs });
+}
+```
+
+**Watch out when changing the template's session handling:**
+
+- **Don't call `client.logout()` on `auth-failed`.** With `wipeLocal` it deletes edits the member has not sent. The store only clears its own state; the edits are sent at the member's next sign-in.
+- **The device check is a screen, not encryption.** It does not protect the data in the browser's storage.
+- **`currentUser` can be provisional offline.** With no stored profile, `properties` is `{}` until the server answers. Write an `authCheck` that denies by default.
+- **Reload an app that stays offline** after more than about four minutes without the server.
 
 ### Onboarding hand-off (template)
 

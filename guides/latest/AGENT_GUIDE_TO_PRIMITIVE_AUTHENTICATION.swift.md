@@ -611,7 +611,7 @@ While a user is signed in and online, `enableOfflineAccess` stores an offline gr
 - **Enabling** throws `JsBaoError` `.invalidArgument` in `.offline` mode. `EnableOfflineAccessOptions(preferBiometric: true)` stores the grant behind Face ID / Touch ID, which `unlockOffline()` then asks for.
 - **Unlocking** behaves as described under [Offline Launch](#offline-launch).
 - **Status:** `client.auth.offlineGrantStatus` answers `available`, `expiresAt`, `daysLeft` and `method` for the signed-in user's stored grant, online or offline, with no prompt. Read it after `await client.waitForStorageReady()`. `available` is `false` with no user, no grant, an expired one or another user's. `client.auth.hasOfflineGrantStored()` says only whether a grant is on the device, also after a sign-out.
-- **Managing the grant:** `renewOfflineGrant(options:)` replaces the grant while online, and `revokeOfflineGrant()` or `logout(options: LogoutOptions(revokeOffline: true))` removes it.
+- **Managing the grant:** `renewOfflineGrant(options:)` replaces the grant while online, and `revokeOfflineGrant()` or `logout(options: LogoutOptions(revokeOffline: true))` removes it, also with nobody signed in. `RevokeOfflineGrantOptions(wipeLocal: true)` also deletes everything the signed-in user stored on the device, or with nobody signed in the grant's user, local-only databases included. It throws, removing nothing, when the device doesn't say whose grant it is: call it again, or without `wipeLocal` to remove only the grant.
 
 ### Protecting the grant
 
@@ -649,6 +649,7 @@ Add `preferBiometric: true` to store the grant behind Face ID / Touch ID, and ke
 | `expired` | The grant's expiry has passed | Ask the user to sign in online and enable offline access again |
 | `biometric_cancelled` | The user dismissed Face ID / Touch ID | Offer to try again, or to sign in online |
 | `interrupted` | A sign-out, a new token or a change of the stored grant came while the PIN or Face ID / Touch ID was asked | Call `unlockOffline(pinProvider:)` again if the user still wants to |
+| `user_mismatch` | A user is signed in with a token and the stored grant is another user's | Enable offline access for the signed-in user |
 | `pin_unverified` | A `pin` grant stored without PIN protection; it never unlocks | Ask the user to sign in online and enable offline access again |
 
 The PIN keeps the grant's email and name encrypted; it does not encrypt the user's local documents or databases. The client also keeps a last-user record in the app's storage, with the user ID and, when the token carries them, the email and name, unencrypted.
@@ -707,7 +708,7 @@ A launch whose session refresh can't reach the server starts as the user who las
   ))
 ```
 
-`auth.logout(options:)` takes a `LogoutOptions` — `wipeLocal` (delete locally stored database copies + KV cache), `revokeOffline` (also revoke any stored offline grant), `clearOfflineIdentity` (defaults `true`), `waitForDisconnect` (await WebSocket teardown before returning; defaults `false`). Logout fires `auth:logout` immediately and `auth:logout:complete` when finished — the same event names as JS.
+`auth.logout(options:)` takes a `LogoutOptions` — `wipeLocal` (delete locally stored database copies + KV cache), `revokeOffline` (also revoke any stored offline grant), `clearOfflineIdentity` (defaults `true`), `waitForDisconnect` (await WebSocket teardown before returning; defaults `false`). With nobody signed in (a launch whose session was refused), `wipeLocal` deletes the data of the last user signed in on the device, local-only databases included. Logout fires `auth:logout` immediately and `auth:logout:complete` when finished — the same event names as JS.
 
 ---
 
@@ -719,13 +720,34 @@ The template ([primitive-swift-template](https://github.com/Primitive-Labs/primi
 
 ### Layout gate (recommended default)
 
-The template's `AuthGate(appState:appName:) { content }` is the layout gate; it walks initializing → restoring a session → login (`LoginView`) → connecting → connected and only renders `content` when connected, so views inside never null-check the user:
+The template's `AuthGate(appState:appName:) { content }` is the layout gate; it walks initializing → restoring a session → login (`LoginView`) → connecting → connected and renders `content` only for a signed-in user who has connected once, or who unlocked an offline launch (below), so views inside never null-check the user:
 
 ```swift
 AuthGate(appState: appState, appName: "MyApp") {
   RootView()  // user guaranteed non-nil inside here
 }
 ```
+
+### Offline launch and sign-out (template)
+
+- **Offline launch is a setting.** With `OfflineLaunch.isEnabled` in `App/OfflineLaunch.swift` `false` (the default), an open app works offline and opening it needs the network. Set it to `true` and ship a new build to let a signed-in member open the app offline too.
+- **Device unlock.** An offline launch shows `DeviceUnlockView` instead of `content` while `appState.launchPhase` is `.locked`: the member unlocks with Face ID, Touch ID or the device passcode, or the connection returns. Keep `NSFaceIDUsageDescription` in `Info-Partial.plist`; iOS stops an app that asks for Face ID without it.
+- **Reconnecting is the client's.** The setting also passes `autoNetwork: true` to the client, which refreshes the session, reconnects and sends queued edits when the network returns. Add no reconnect code.
+- **Sign-out removes the member's data.** Call `requestSignOut()` from a button: it signs out, or sets `signOutPrompt` when unsent edits would be lost. `ProfileView` shows the question:
+
+```swift
+Button("Sign Out", role: .destructive) { Task { await appState.requestSignOut() } }
+  .alert("Sign out?", isPresented: .constant(appState.signOutPrompt != nil), presenting: appState.signOutPrompt) { _ in
+    Button("Sign Out", role: .destructive) { appState.confirmSignOut() }
+    Button("Cancel", role: .cancel) { appState.cancelSignOut() }
+  } message: { Text($0.warning) }
+```
+
+**Watch out when changing the template's session handling:**
+
+- **Don't call `client.logout` on `AuthFailedEvent`.** With `wipeLocal` it deletes edits the member has not sent. `AuthModel` only clears its own state; the edits are sent at the member's next sign-in.
+- **The device unlock is a screen, not encryption.** It does not encrypt the data on the device, and a device with no passcode opens without a prompt.
+- **Quit and reopen an app that stays offline** after more than about four minutes without the server.
 
 ### Reactive observers (downstream state)
 

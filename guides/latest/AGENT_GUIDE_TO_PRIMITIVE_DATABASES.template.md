@@ -751,10 +751,10 @@ On open, the device compares this build's declarations with the ones the copy ho
 Copy whose declarations can't be read: writes are refused `DB3_TYPE_REFUSED` (`details.unreadable`) until a build that declares the type opens it, checks the records and installs its declarations.
 
 {{#lang ts}}
-Only `client.db3.delete(id)` (nothing sent; `DB3_HELD` while another tab holds it) and `logout({ wipeLocal: true })` remove it. `evictAllLocal` and the retention policy keep it, and it counts toward no `maxDocs` cap.
+Only `client.db3.delete(id)` (nothing sent; `DB3_HELD` while another tab holds it), and `logout` or `revokeOfflineGrant` with `wipeLocal: true`, remove it. `evictAllLocal` and the retention policy keep it, and it counts toward no `maxDocs` cap.
 {{/lang}}
 {{#lang swift}}
-Only `client.db3.delete(id)` (nothing sent) and `logout(wipeLocal: true)` remove it. `evictAllLocal` and the retention policy keep it, and it counts toward no `maxDocs` cap. Another user signing in on the device does not see it; its own user sees it again.
+Only `client.db3.delete(id)` (nothing sent), and `logout` or `revokeOfflineGrant` with `wipeLocal: true`, remove it. `evictAllLocal` and the retention policy keep it, and it counts toward no `maxDocs` cap. Another user signing in on the device does not see it; its own user sees it again.
 {{/lang}}
 {{#lang kotlin}}
 Only `client.db3.delete(id)` (nothing sent) and `logout(LogoutOptions(wipeLocal = true))` remove it. `evictAllLocal` and the retention policy keep it, and it counts toward no `maxDocs` cap. Another user signing in on the device does not see it; its own user sees it again. Any `client.request` whose path or JSON body names it is refused `DB3_LOCAL_ONLY` before it is sent.
@@ -946,7 +946,7 @@ Which collections a database is in: a member sees the ones they belong to, a con
 | `contributor` | Add databases; remove the ones they added |
 | `viewer` | Read the collection and its databases |
 
-- Members are user ids or `group:<groupId>` (a group can hold any role but `owner`). Collection grants add to a database's own; the highest wins. Deleting a collection keeps its databases.
+- Members are user ids or `group:<groupId>` (a group can hold any role but `owner`; a member can add only a group they belong to, else 403 `GROUP_MEMBERSHIP_REQUIRED`). Collection grants add to a database's own; the highest wins. Deleting a collection keeps its databases.
 - A sync-off database can't be added, and a group can't be granted a role on a collection holding one (`DB3_SYNC_OFF_NO_SHARING`).
 - Group sharing changes and deletion are refused above 200 databases, and deletion also above databases × groups 400 (`COLLECTION_FANOUT_LIMIT`).
 - Custodian: who holds the collection, `user:<userId>` (that member holds `owner`) or `app` (no owner). A client's create is held by its creator; a client can't name a custodian (`403 CUSTODIAN_NOT_ALLOWED`). A function's `ctx.api.collections.create({ body: { name } })` is held by the invoking member, who can use the `owner` role directly; `body.custodian` names `"app"` or any member instead (`404 SUBJECT_USER_NOT_FOUND` for a non-member). A run with no caller (cron, webhook) must name one (`CUSTODIAN_REQUIRED`), and a run an agent drives may name `"app"` or its initiator but no other member (`SUBJECT_USER_FORBIDDEN`). The admin API (`primitive collections create --owner`) also names one.

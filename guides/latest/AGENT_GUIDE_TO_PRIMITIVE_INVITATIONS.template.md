@@ -98,7 +98,7 @@ A server function invites through `ctx.api.invitations` (everything but `accept`
 
 ### Console-admin / member create
 
-An invitation's `role` is always `"member"` now — `admin` and `owner` are refused, whoever asks (#6968). A console admin (or a function's dispatch) invites with no quota; a member invites only when `memberInvitationsEnabled` is true (check `quota()` first). `sendEmail` defaults to `false` — when `true` the server delivers a default invitation email, otherwise you deliver the `inviteToken` yourself. `source` (≤64 chars) and `note` are optional audit/admin-UI metadata; `expiresAt` overrides the default expiry. `initialProperties` (function, admin API and CLI only) seeds the invitee's user properties — see the [User Properties guide](AGENT_GUIDE_TO_PRIMITIVE_USER_PROPERTIES.md#invitations).
+An invitation's `role` is always `"member"`: `admin` and `owner` are refused, whoever asks. A console admin (or a function's dispatch) invites with no quota; a member invites only when `memberInvitationsEnabled` is true (check `quota()` first). `sendEmail` defaults to `false` — when `true` the server delivers a default invitation email, otherwise you deliver the `inviteToken` yourself. `source` (≤64 chars) and `note` are optional audit/admin-UI metadata; `expiresAt` overrides the default expiry. `initialProperties` (function, admin API and CLI only) seeds the invitee's user properties — see the [User Properties guide](AGENT_GUIDE_TO_PRIMITIVE_USER_PROPERTIES.md#invitations).
 
 {{ example: sharing/invitation-create-options }}
 
